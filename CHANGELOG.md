@@ -5,6 +5,35 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), follow
 
 ---
 
+## [1.6.1] - 2026-09-06
+
+### Added
+- **Core Hardening & Strict MQTT 5.0 Specification Compliance**:
+  - Strongly typed `PacketId(NonZeroU16)` type with `new()`, `get()`, and `defmt::Format`.
+  - Wire-level validation of MQTT 5.0 §2.1.3 reserved flags on `FixedHeader::decode()` rejecting malformed packets.
+  - Strict QoS validation (`TryFrom<u8> for QoS`) rejecting wire QoS > 2.
+  - Enforced packet ID constraints (QoS 0 prohibits packet ID, QoS 1 & 2 require packet ID).
+  - Two-level property system (`RawProperty` + rich `TypedProperty` enum).
+  - Deterministic state machine transitions for disconnect requests from non-connected states and keep-alive expiry while awaiting CONNACK.
+  - Dedicated state-machine fuzzing harness (`fuzz_state_machine.rs`) in `fuzz/`.
+  - MSRV policy explicitly enforced at Rust 1.85.0 (Rust 2024 edition) with automated CI check.
+  - Eclipse Mosquitto v2 containerized broker-in-the-loop integration test in GitHub Actions.
+- **Hardware & Embedded Readiness**:
+  - Pluggable 100% safe Rust `SoftwareCryptoBackend` implementing `CryptoBackend` (SHA-256 + AES-128/256-CBC) under `software-crypto` feature gate.
+  - Deep sleep and RTC retention RAM state persistence traits (`RtcStorage`, `FlashStorage`) in `mqtt-storage`.
+  - Added reference example `examples/stm32_deep_sleep_mqtt.rs` demonstrating low-power STOP/STANDBY mode session persistence.
+  - Added reference example `examples/ads1115_telemetry.rs` demonstrating Embassy bare-metal 16-bit ADC sampling and zero-alloc publishing.
+- **Server & Gateway Production Hardening**:
+  - Graceful shutdown (`AsyncClient::shutdown`) with inflight QoS 1/2 draining and DISCONNECT transmission.
+  - Lock-free operational metrics (`ClientMetrics`, `MetricsSnapshot`) tracking sent/received packets, reconnects, inflight messages, and queue depth.
+  - Throughput and batch publish benchmarks (`benches/benches/throughput_benchmarks.rs`).
+- **Ecosystem Maturity & Documentation**:
+  - Added `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md`.
+  - Added production engineering guides in `docs/guides/` (`buffer-sizing.md`, `deep-sleep-patterns.md`, `keep-alive-tuning.md`).
+  - Updated `README.md` with MSRV badge and documentation index.
+
+---
+
 ## [1.6.0] - 2026-09-01
 
 ### Added
