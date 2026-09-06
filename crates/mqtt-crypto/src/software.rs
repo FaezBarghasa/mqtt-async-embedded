@@ -63,6 +63,7 @@ impl CryptoBackend for SoftwareCryptoBackend {
         if iv.len() != 16 {
             return Err(SoftwareCryptoError::InvalidIvLength);
         }
+        #[allow(clippy::manual_is_multiple_of)]
         if data.len() % 16 != 0 {
             return Err(SoftwareCryptoError::InvalidDataLength);
         }
@@ -101,6 +102,7 @@ impl CryptoBackend for SoftwareCryptoBackend {
         if iv.len() != 16 {
             return Err(SoftwareCryptoError::InvalidIvLength);
         }
+        #[allow(clippy::manual_is_multiple_of)]
         if data.len() % 16 != 0 {
             return Err(SoftwareCryptoError::InvalidDataLength);
         }
