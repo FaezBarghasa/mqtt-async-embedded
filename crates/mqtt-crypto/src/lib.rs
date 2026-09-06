@@ -12,4 +12,11 @@ extern crate std;
 
 pub mod traits;
 
+#[cfg(feature = "software-crypto")]
+pub mod software;
+
 pub use traits::{CryptoBackend, TlsSession};
+
+#[cfg(feature = "software-crypto")]
+pub use software::{SoftwareCryptoBackend, SoftwareCryptoError};
+

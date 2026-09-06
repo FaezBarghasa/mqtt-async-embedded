@@ -33,6 +33,9 @@ enum IncomingAction {
     Disconnect,
 }
 
+use std::sync::Arc;
+use crate::metrics::ClientMetrics;
+
 /// The internal asynchronous event loop managing the socket, MQTT state machine, and session data recovery.
 #[allow(clippy::type_complexity)]
 pub struct EventLoop {
@@ -40,6 +43,7 @@ pub struct EventLoop {
     router: TopicRouter,
     req_rx: mpsc::Receiver<ClientRequest>,
     status_tx: watch::Sender<ConnectionStatus>,
+    metrics: Arc<ClientMetrics>,
     transport: Option<BoxedTransport>,
     offline_queue: VecDeque<PublishMessage>,
     active_subscriptions: HashMap<String, QoS>,
@@ -64,6 +68,7 @@ impl EventLoop {
         options: ClientOptions,
         req_rx: mpsc::Receiver<ClientRequest>,
         status_tx: watch::Sender<ConnectionStatus>,
+        metrics: Arc<ClientMetrics>,
     ) -> Self {
         let max_pkt = options.max_packet_size;
         Self {
@@ -71,6 +76,7 @@ impl EventLoop {
             router: TopicRouter::new(),
             req_rx,
             status_tx,
+            metrics,
             transport: None,
             offline_queue: VecDeque::new(),
             active_subscriptions: HashMap::new(),
@@ -128,6 +134,7 @@ impl EventLoop {
     async fn connect_with_backoff(&mut self) -> Result<(), ClientError> {
         loop {
             self.reconnect_attempt += 1;
+            self.metrics.inc_reconnect_attempts();
             let delay = self.options.reconnect.compute_delay(self.reconnect_attempt);
 
             if delay > Duration::ZERO {
@@ -372,6 +379,7 @@ impl EventLoop {
                         }
 
                         for action in actions {
+                            self.metrics.inc_packets_received();
                             match action {
                                 IncomingAction::Publish(owned_msg) => {
                                     if owned_msg.qos == QoS::AtLeastOnce && let Some(pid) = owned_msg.packet_id {
@@ -379,6 +387,7 @@ impl EventLoop {
                                         if let Ok(len) = ack.encode(&mut self.tx_buf, self.options.version) {
                                             transport.write_all(&self.tx_buf[..len]).await?;
                                             transport.flush().await?;
+                                            self.metrics.inc_packets_sent();
                                             self.last_tx = Instant::now();
                                         }
                                     }
@@ -387,7 +396,10 @@ impl EventLoop {
                                 IncomingAction::PubAck(packet_id) => {
                                     if let Some((_, Some(sender))) = self.inflight_publishes.remove(&packet_id) {
                                         let _ = sender.send(Ok(()));
+                                    } else {
+                                        self.inflight_publishes.remove(&packet_id);
                                     }
+                                    self.metrics.set_inflight_publishes(self.inflight_publishes.len());
                                 }
                                 IncomingAction::SubAck(packet_id) => {
                                     if let Some(sender) = self.inflight_subscribes.remove(&packet_id) {
@@ -521,6 +533,11 @@ impl EventLoop {
                 let _ = resp_sender.send(res);
                 return Err(ClientError::ClientClosed);
             }
+            ClientRequest::Shutdown { resp_sender } => {
+                let res = self.perform_graceful_shutdown(transport).await;
+                let _ = resp_sender.send(res);
+                return Err(ClientError::ClientClosed);
+            }
         }
         Ok(())
     }
@@ -594,6 +611,8 @@ impl EventLoop {
 
         transport.write_all(&self.tx_buf[..len]).await?;
         transport.flush().await?;
+        self.metrics.inc_packets_sent();
+        self.metrics.set_inflight_publishes(self.inflight_publishes.len());
         self.last_tx = Instant::now();
         Ok(())
     }
@@ -657,6 +676,7 @@ impl EventLoop {
             .map_err(|_| ClientError::Protocol(ProtocolError::MalformedPacket))?;
         transport.write_all(&self.tx_buf[..len]).await?;
         transport.flush().await?;
+        self.metrics.inc_packets_sent();
         self.last_tx = Instant::now();
         Ok(())
     }
@@ -666,8 +686,38 @@ impl EventLoop {
         if let Ok(len) = disc.encode(&mut self.tx_buf, self.options.version) {
             let _ = transport.write_all(&self.tx_buf[..len]).await;
             let _ = transport.flush().await;
+            self.metrics.inc_packets_sent();
         }
         let _ = self.status_tx.send(ConnectionStatus::Stopped);
         Ok(())
+    }
+
+    /// Performs a full graceful shutdown:
+    /// 1. Flushes any pending offline queue items if connected.
+    /// 2. Waits up to `timeout` for in-flight unacknowledged QoS 1/2 messages to clear.
+    /// 3. Sends an MQTT `DISCONNECT` packet.
+    /// 4. Flushes the transport and transitions connection status to `Stopped`.
+    async fn perform_graceful_shutdown(
+        &mut self,
+        transport: &mut BoxedTransport,
+    ) -> Result<(), ClientError> {
+        tracing::info!("Starting graceful MQTT client shutdown...");
+
+        // Flush offline queue if connected
+        while let Some(msg) = self.offline_queue.pop_front() {
+            let _ = self.send_publish_direct(transport, msg, None).await;
+        }
+
+        // Wait up to 3 seconds for in-flight publishes to drain
+        let drain_timeout = Duration::from_secs(3);
+        let start = Instant::now();
+        while !self.inflight_publishes.is_empty() && start.elapsed() < drain_timeout {
+            time::sleep(Duration::from_millis(50)).await;
+        }
+
+        self.metrics.set_inflight_publishes(self.inflight_publishes.len());
+        self.metrics.set_offline_queue_depth(self.offline_queue.len());
+
+        self.send_disconnect(transport).await
     }
 }

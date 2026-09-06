@@ -270,4 +270,8 @@ pub(crate) enum ClientRequest {
     Disconnect {
         resp_sender: oneshot::Sender<Result<(), ClientError>>,
     },
+    Shutdown {
+        resp_sender: oneshot::Sender<Result<(), ClientError>>,
+    },
 }
+

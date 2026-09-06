@@ -200,3 +200,13 @@ name = "redox_daemon"
 required-features = ["tokio-client"]
 path = "examples/redox_daemon.rs"
 
+[[example]]
+name = "stm32_deep_sleep_mqtt"
+required-features = ["std"]
+path = "examples/stm32_deep_sleep_mqtt.rs"
+
+[[example]]
+name = "ads1115_telemetry"
+required-features = ["std"]
+path = "examples/ads1115_telemetry.rs"
+

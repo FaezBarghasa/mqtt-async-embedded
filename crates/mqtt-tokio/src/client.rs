@@ -11,7 +11,9 @@ use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use std::sync::Arc;
 use crate::eventloop::EventLoop;
+use crate::metrics::{ClientMetrics, MetricsSnapshot};
 use crate::options::ClientOptions;
 use crate::types::{
     ClientError, ClientRequest, ConnectionStatus, PublishMessage, TopicSubscription,
@@ -23,14 +25,20 @@ use mqtt_packet::QoS;
 pub struct AsyncClient {
     req_tx: mpsc::Sender<ClientRequest>,
     status_rx: watch::Receiver<ConnectionStatus>,
+    metrics: Arc<ClientMetrics>,
 }
 
 impl AsyncClient {
     pub(crate) fn new(
         req_tx: mpsc::Sender<ClientRequest>,
         status_rx: watch::Receiver<ConnectionStatus>,
+        metrics: Arc<ClientMetrics>,
     ) -> Self {
-        Self { req_tx, status_rx }
+        Self {
+            req_tx,
+            status_rx,
+            metrics,
+        }
     }
 
     /// Publishes a message asynchronously without blocking for acknowledgment (fire and forget for QoS 0).
@@ -225,6 +233,27 @@ impl AsyncClient {
         resp_rx.await.map_err(|_| ClientError::Cancelled)?
     }
 
+    /// Performs a full graceful shutdown:
+    /// flushes pending writes, drains in-flight QoS 1/2 publishes, sends DISCONNECT,
+    /// and terminates the background event loop driver cleanly.
+    pub async fn shutdown(&self) -> Result<(), ClientError> {
+        let (resp_tx, resp_rx) = oneshot::channel();
+
+        self.req_tx
+            .send(ClientRequest::Shutdown {
+                resp_sender: resp_tx,
+            })
+            .await
+            .map_err(|_| ClientError::ClientClosed)?;
+
+        resp_rx.await.map_err(|_| ClientError::Cancelled)?
+    }
+
+    /// Returns a point-in-time snapshot of the client's operational metrics.
+    pub fn metrics(&self) -> MetricsSnapshot {
+        self.metrics.snapshot()
+    }
+
     /// Returns a watch receiver observing current connection status changes.
     pub fn status(&self) -> watch::Receiver<ConnectionStatus> {
         self.status_rx.clone()
@@ -246,9 +275,10 @@ impl Client {
     pub fn connect(options: ClientOptions) -> (AsyncClient, JoinHandle<()>) {
         let (req_tx, req_rx) = mpsc::channel(options.channel_capacity);
         let (status_tx, status_rx) = watch::channel(ConnectionStatus::Disconnected);
+        let metrics = ClientMetrics::new();
 
-        let mut event_loop = EventLoop::new(options, req_rx, status_tx);
-        let client = AsyncClient::new(req_tx, status_rx);
+        let mut event_loop = EventLoop::new(options, req_rx, status_tx, Arc::clone(&metrics));
+        let client = AsyncClient::new(req_tx, status_rx, metrics);
 
         let handle = tokio::spawn(async move {
             event_loop.run().await;
@@ -262,9 +292,10 @@ impl Client {
     pub fn new_split(options: ClientOptions) -> (AsyncClient, EventLoop) {
         let (req_tx, req_rx) = mpsc::channel(options.channel_capacity);
         let (status_tx, status_rx) = watch::channel(ConnectionStatus::Disconnected);
+        let metrics = ClientMetrics::new();
 
-        let event_loop = EventLoop::new(options, req_rx, status_tx);
-        let client = AsyncClient::new(req_tx, status_rx);
+        let event_loop = EventLoop::new(options, req_rx, status_tx, Arc::clone(&metrics));
+        let client = AsyncClient::new(req_tx, status_rx, metrics);
 
         (client, event_loop)
     }

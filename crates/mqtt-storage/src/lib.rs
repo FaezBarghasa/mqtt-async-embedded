@@ -10,5 +10,8 @@
 extern crate std;
 
 pub mod mem;
+pub mod traits;
 
 pub use mem::{MemStorageError, StaticMemStore};
+pub use traits::{FlashStorage, RtcStorage, StorageError};
+

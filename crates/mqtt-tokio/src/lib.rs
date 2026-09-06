@@ -9,6 +9,7 @@
 pub mod client;
 pub mod eventloop;
 pub mod fallback;
+pub mod metrics;
 pub mod options;
 pub mod router;
 pub mod stream;
@@ -18,6 +19,7 @@ pub mod types;
 pub use client::{AsyncClient, Client};
 pub use eventloop::EventLoop;
 pub use fallback::SmartTransport;
+pub use metrics::{ClientMetrics, MetricsSnapshot};
 pub use options::{
     ClientOptions, DropStrategy, OfflineQueuePolicy, ReconnectPolicy, TransportTarget,
 };
