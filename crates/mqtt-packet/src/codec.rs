@@ -12,6 +12,152 @@ use crate::varint::{
 };
 use heapless::Vec;
 
+/// Validated MQTT Control Packet Fixed Header (MQTT 5.0 Section 2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixedHeader {
+    pub packet_type: u8,
+    pub dup: bool,
+    pub qos: QoS,
+    pub retain: bool,
+    pub remaining_length: usize,
+}
+
+impl FixedHeader {
+    /// Decodes and strictly validates the MQTT fixed header against specification constraints.
+    pub fn decode(buf: &[u8]) -> Result<(Self, usize), PacketError> {
+        if buf.is_empty() {
+            return Err(PacketError::IncompletePacket);
+        }
+        let byte1 = buf[0];
+        let packet_type = byte1 >> 4;
+        let flags = byte1 & 0x0F;
+
+        // MQTT 5.0 Section 2.1.3: Validate reserved flags
+        match packet_type {
+            1 => {
+                // CONNECT: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            2 => {
+                // CONNACK: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            3 => {
+                // PUBLISH: flags are [DUP, QoS (2 bits), RETAIN]
+                let qos_bits = (flags >> 1) & 0x03;
+                if qos_bits == 3 {
+                    return Err(PacketError::InvalidQoS(qos_bits));
+                }
+            }
+            4 => {
+                // PUBACK: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            5 => {
+                // PUBREC: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            6 => {
+                // PUBREL: bits 3-0 must be 0010 (2)
+                if flags != 2 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            7 => {
+                // PUBCOMP: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            8 => {
+                // SUBSCRIBE: bits 3-0 must be 0010 (2)
+                if flags != 2 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            9 => {
+                // SUBACK: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            10 => {
+                // UNSUBSCRIBE: bits 3-0 must be 0010 (2)
+                if flags != 2 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            11 => {
+                // UNSUBACK: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            12 => {
+                // PINGREQ: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            13 => {
+                // PINGRESP: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            14 => {
+                // DISCONNECT: bits 3-0 must be 0
+                if flags != 0 {
+                    return Err(PacketError::ReservedFlagViolation);
+                }
+            }
+            _ => return Err(PacketError::InvalidPacketType(packet_type)),
+        }
+
+        let mut cursor = 1;
+        let remaining_length = read_variable_byte_integer(&mut cursor, buf)?;
+
+        let qos = if packet_type == 3 {
+            QoS::try_from((flags >> 1) & 0x03)?
+        } else {
+            QoS::AtMostOnce
+        };
+
+        Ok((
+            FixedHeader {
+                packet_type,
+                dup: (flags & 0x08) != 0,
+                qos,
+                retain: (flags & 0x01) != 0,
+                remaining_length,
+            },
+            cursor,
+        ))
+    }
+}
+
+/// Validates PUBLISH packet specific rules (MQTT 5.0 Section 2.2.1 / 3.3.1).
+pub fn validate_publish_constraints(
+    qos: QoS,
+    packet_id: Option<u16>,
+) -> Result<(), PacketError> {
+    match (qos, packet_id) {
+        (QoS::AtMostOnce, Some(_)) => Err(PacketError::PacketIdForbiddenForQoS0),
+        (QoS::AtLeastOnce, None) | (QoS::ExactlyOnce, None) => {
+            Err(PacketError::PacketIdRequiredForQoS12)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Trait for packets that can be serialized into a byte buffer.
 pub trait EncodePacket {
     /// Encodes the packet into the provided buffer. Returns the number of bytes written.
@@ -23,6 +169,7 @@ pub trait DecodePacket<'a>: Sized {
     /// Decodes a packet from the provided buffer.
     fn decode(buf: &'a [u8], version: MqttVersion) -> Result<Self, PacketError>;
 }
+
 
 // --- CONNECT ---
 impl<'a> EncodePacket for Connect<'a> {
@@ -157,8 +304,9 @@ impl<'a> DecodePacket<'a> for Connect<'a> {
         cursor += 1;
         let clean_session = (flags & 0x02) != 0;
         let will_flag = (flags & 0x04) != 0;
-        let will_qos = QoS::from((flags >> 3) & 0x03);
+        let will_qos = QoS::try_from((flags >> 3) & 0x03)?;
         let will_retain = (flags & 0x20) != 0;
+
         let password_flag = (flags & 0x40) != 0;
         let username_flag = (flags & 0x80) != 0;
 
@@ -339,7 +487,7 @@ impl<'a> DecodePacket<'a> for Publish<'a> {
         }
         let header = buf[0];
         let dup = (header & 0x08) != 0;
-        let qos = QoS::from((header >> 1) & 0x03);
+        let qos = QoS::try_from((header >> 1) & 0x03)?;
         let retain = (header & 0x01) != 0;
 
         let mut cursor = 1;
@@ -364,6 +512,8 @@ impl<'a> DecodePacket<'a> for Publish<'a> {
             None
         };
 
+        validate_publish_constraints(qos, packet_id)?;
+
         let properties = if version == MqttVersion::V5 && cursor < content_end {
             read_properties(&mut cursor, buf)?
         } else {
@@ -383,6 +533,7 @@ impl<'a> DecodePacket<'a> for Publish<'a> {
         })
     }
 }
+
 
 // --- Helper macro for PUBACK, PUBREC, PUBREL, PUBCOMP ---
 macro_rules! impl_ack_packet {
@@ -516,8 +667,9 @@ impl<'a> DecodePacket<'a> for Subscribe<'a> {
         while cursor < content_end {
             let topic = read_utf8_string(&mut cursor, buf)?;
             let qos_byte = *buf.get(cursor).ok_or(PacketError::IncompletePacket)?;
-            let qos = QoS::from(qos_byte);
+            let qos = QoS::try_from(qos_byte)?;
             cursor += 1;
+
             topics
                 .push((topic, qos))
                 .map_err(|_| PacketError::BatchCapacityExceeded)?;
@@ -827,8 +979,10 @@ pub fn decode<'a>(
         return Ok(None);
     }
 
-    let packet_type = buf[0] >> 4;
+    let (fixed_hdr, _) = FixedHeader::decode(buf)?;
+    let packet_type = fixed_hdr.packet_type;
     let packet = match packet_type {
+
         1 => MqttPacket::Connect(Connect::decode(buf, version)?),
         2 => MqttPacket::ConnAck(ConnAck::decode(buf, version)?),
         3 => MqttPacket::Publish(Publish::decode(buf, version)?),

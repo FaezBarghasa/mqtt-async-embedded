@@ -20,8 +20,18 @@ pub enum PacketError {
     BatchCapacityExceeded,
     /// Payload exceeds maximum protocol limits.
     PayloadTooLarge,
-    /// Requested QoS level is not supported.
+    /// Requested QoS level is not supported or invalid.
     UnsupportedQoS,
+    /// Invalid QoS wire value (> 2).
+    InvalidQoS(u8),
+    /// Control packet fixed header reserved flags violation (MQTT 5.0 Section 2.1.3).
+    ReservedFlagViolation,
+    /// Packet Identifier required for QoS 1 and QoS 2.
+    PacketIdRequiredForQoS12,
+    /// Packet Identifier forbidden for QoS 0.
+    PacketIdForbiddenForQoS0,
+    /// Invalid remaining length variable byte integer.
+    InvalidRemainingLength,
 }
 
 impl core::fmt::Display for PacketError {
@@ -36,6 +46,11 @@ impl core::fmt::Display for PacketError {
             Self::BatchCapacityExceeded => write!(f, "Batch or array capacity exceeded"),
             Self::PayloadTooLarge => write!(f, "Payload exceeds maximum allowed length"),
             Self::UnsupportedQoS => write!(f, "Unsupported QoS level"),
+            Self::InvalidQoS(q) => write!(f, "Invalid QoS wire value: {q}"),
+            Self::ReservedFlagViolation => write!(f, "Reserved flags violated specification"),
+            Self::PacketIdRequiredForQoS12 => write!(f, "Packet identifier required for QoS 1 or 2"),
+            Self::PacketIdForbiddenForQoS0 => write!(f, "Packet identifier forbidden for QoS 0"),
+            Self::InvalidRemainingLength => write!(f, "Invalid variable-byte remaining length"),
         }
     }
 }

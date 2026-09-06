@@ -9,17 +9,22 @@ pub mod codec;
 pub mod error;
 pub mod packet_types;
 pub mod properties;
+pub mod types;
 pub mod varint;
 
-pub use codec::{DecodePacket, EncodePacket, RawPacketFrameIter, decode};
+pub use codec::{
+    DecodePacket, EncodePacket, FixedHeader, RawPacketFrameIter, decode, validate_publish_constraints,
+};
 pub use error::PacketError;
 pub use packet_types::{
     ConnAck, Connect, Disconnect, MqttPacket, MqttVersion, PingReq, PingResp, PubAck, PubComp,
     PubRec, PubRel, Publish, QoS, SubAck, Subscribe, UnsubAck, Unsubscribe, Will,
 };
-pub use properties::{Property, read_properties, write_properties};
+pub use properties::{Property, RawProperty, TypedProperty, read_properties, write_properties};
+pub use types::PacketId;
 pub use varint::{
     peek_variable_byte_integer, read_binary_data, read_utf8_string, read_variable_byte_integer,
     write_binary_data, write_utf8_string, write_variable_byte_integer,
     write_variable_byte_integer_len,
 };
+

@@ -14,15 +14,26 @@ pub enum QoS {
     ExactlyOnce = 2,
 }
 
-impl From<u8> for QoS {
-    fn from(val: u8) -> Self {
+impl TryFrom<u8> for QoS {
+    type Error = PacketError;
+
+    fn try_from(val: u8) -> Result<Self, Self::Error> {
         match val {
-            0 => QoS::AtMostOnce,
-            1 => QoS::AtLeastOnce,
-            _ => QoS::ExactlyOnce,
+            0 => Ok(QoS::AtMostOnce),
+            1 => Ok(QoS::AtLeastOnce),
+            2 => Ok(QoS::ExactlyOnce),
+            other => Err(PacketError::InvalidQoS(other)),
         }
     }
 }
+
+impl From<QoS> for u8 {
+    #[inline]
+    fn from(qos: QoS) -> Self {
+        qos as u8
+    }
+}
+
 
 /// MQTT Protocol Version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
