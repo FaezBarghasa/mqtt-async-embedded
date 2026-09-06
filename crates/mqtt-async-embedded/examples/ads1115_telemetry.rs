@@ -59,7 +59,15 @@ impl Ads1115SimulatedChannel {
     pub fn new() -> Self {
         Self { current_raw: 12500 }
     }
+}
 
+impl Default for Ads1115SimulatedChannel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Ads1115SimulatedChannel {
     /// Reads raw 16-bit counts and converts to millivolts (assuming PGA gain +/- 2.048V, 62.5uV/LSB).
     pub fn read_millivolts(&mut self) -> i32 {
         self.current_raw = self.current_raw.wrapping_add(15);

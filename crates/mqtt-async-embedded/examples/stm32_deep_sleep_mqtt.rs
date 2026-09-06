@@ -69,6 +69,12 @@ impl Stm32RtcBackupDomain {
     }
 }
 
+impl Default for Stm32RtcBackupDomain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RtcStorage for Stm32RtcBackupDomain {
     fn backup_u32(&mut self, reg_idx: u8, val: u32) -> Result<(), StorageError> {
         let idx = reg_idx as usize;
