@@ -14,4 +14,3 @@ pub mod traits;
 
 pub use mem::{MemStorageError, StaticMemStore};
 pub use traits::{FlashStorage, RtcStorage, StorageError};
-

@@ -82,7 +82,6 @@ impl<T: TransportError> From<PacketError> for MqttError<T> {
     }
 }
 
-
 impl<T: TransportError> MqttError<T> {
     pub fn cast_transport_error<E: TransportError>(other: MqttError<E>) -> MqttError<T> {
         match other {
@@ -147,7 +146,6 @@ pub enum ProtocolError {
     InvalidRemainingLength,
 }
 
-
 use core::fmt;
 
 impl<T: fmt::Display> fmt::Display for MqttError<T> {
@@ -204,13 +202,14 @@ impl fmt::Display for ProtocolError {
             Self::UnsupportedQoS => write!(f, "Requested QoS level is not supported"),
             Self::InvalidQoS(q) => write!(f, "Invalid QoS wire value: {q}"),
             Self::ReservedFlagViolation => write!(f, "Reserved flags violated specification"),
-            Self::PacketIdRequiredForQoS12 => write!(f, "Packet identifier required for QoS 1 or 2"),
+            Self::PacketIdRequiredForQoS12 => {
+                write!(f, "Packet identifier required for QoS 1 or 2")
+            }
             Self::PacketIdForbiddenForQoS0 => write!(f, "Packet identifier forbidden for QoS 0"),
             Self::InvalidRemainingLength => write!(f, "Invalid variable-byte remaining length"),
         }
     }
 }
-
 
 impl fmt::Display for QuicErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -110,4 +110,3 @@ pub fn transition(
         _ => Err(ProtocolError::StateMismatch),
     }
 }
-

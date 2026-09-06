@@ -211,13 +211,14 @@ impl fmt::Display for CodecError {
             Self::UnsupportedQoS => write!(f, "Unsupported QoS level"),
             Self::InvalidQoS(q) => write!(f, "Invalid QoS wire value: {q}"),
             Self::ReservedFlagViolation => write!(f, "Reserved flags violated specification"),
-            Self::PacketIdRequiredForQoS12 => write!(f, "Packet identifier required for QoS 1 or 2"),
+            Self::PacketIdRequiredForQoS12 => {
+                write!(f, "Packet identifier required for QoS 1 or 2")
+            }
             Self::PacketIdForbiddenForQoS0 => write!(f, "Packet identifier forbidden for QoS 0"),
             Self::InvalidRemainingLength => write!(f, "Invalid variable-byte remaining length"),
         }
     }
 }
-
 
 /// Errors originating from storage operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

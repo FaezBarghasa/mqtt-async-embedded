@@ -19,4 +19,3 @@ pub use traits::{CryptoBackend, TlsSession};
 
 #[cfg(feature = "software-crypto")]
 pub use software::{SoftwareCryptoBackend, SoftwareCryptoError};
-

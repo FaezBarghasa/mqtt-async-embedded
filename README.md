@@ -2,6 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/mqtt-async-embedded.svg)](https://crates.io/crates/mqtt-async-embedded)
 [![Documentation](https://docs.rs/mqtt-async-embedded/badge.svg)](https://docs.rs/mqtt-async-embedded)
+[![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-orange.svg)](https://blog.rust-lang.org/2025/02/20/Rust-1.85.0.html)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![CI](https://github.com/FaezBarghasa/mqtt-async-embedded/actions/workflows/ci.yml/badge.svg)](https://github.com/FaezBarghasa/mqtt-async-embedded/actions/workflows/ci.yml)
 [![no_std](https://img.shields.io/badge/no__std-compatible-success.svg)](https://docs.rust-embedded.org/book/intro/no-std.html)
@@ -181,12 +182,23 @@ Run any of the curated examples:
 | Example | Command | Description |
 | :--- | :--- | :--- |
 | **STM32H7 DMA Streaming** | `cargo run --example stm32h7_embassy_mqtt` | Bare-metal ADC DMA stream publishing with Embassy. |
+| **STM32 Deep Sleep Persistence** | `cargo run --example stm32_deep_sleep_mqtt --features std` | Low-power STANDBY mode with RTC retention RAM session persistence. |
+| **ADS1115 ADC Sensor Node** | `cargo run --example ads1115_telemetry --features std` | Embassy bare-metal 16-bit ADC sampling and zero-alloc publishing. |
 | **ESP32-C3 UART Modem** | `cargo run --example esp32c3_uart_mqtt` | RISC-V UART modem serial transport integration. |
 | **Redox OS Daemon** | `cargo run --example redox_daemon --features tokio-client` | Background gateway daemon for Redox OS microkernel. |
 | **Slint HMI Dashboard** | `cargo run --example slint_dashboard --features tokio-client` | Slint UI declarative property & camera stream binding. |
 | **QUIC with Smart Fallback** | `cargo run --example quic_client --features transport-quic` | QUIC transport with automatic TCP/TLS fallback. |
 | **Axum SSE & MJPEG Bridge**| `cargo run --example server_camera_web_bridge --features tokio-client` | Live browser camera stream via multipart MJPEG & SSE. |
 | **Multi-Packet Burst** | `cargo run --example multipacket_burst --features std` | Multi-packet batched publish and event loop iteration. |
+
+---
+
+## Production Guides
+
+Comprehensive engineering guides are available in [`docs/guides/`](docs/guides):
+- **[Buffer Sizing Guide](docs/guides/buffer-sizing.md)**: Calculating exact static packet buffers and bounded in-flight queues for MCUs.
+- **[Deep Sleep & State Retention](docs/guides/deep-sleep-patterns.md)**: Preserving MQTT sessions across low-power Cortex-M STANDBY/STOP cycles using RTC RAM.
+- **[Keep-Alive & Ping Scheduling](docs/guides/keep-alive-tuning.md)**: Cellular LTE-M/NB-IoT vs Ethernet keep-alive tuning strategies.
 
 ---
 

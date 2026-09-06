@@ -13,7 +13,8 @@ pub mod types;
 pub mod varint;
 
 pub use codec::{
-    DecodePacket, EncodePacket, FixedHeader, RawPacketFrameIter, decode, validate_publish_constraints,
+    DecodePacket, EncodePacket, FixedHeader, RawPacketFrameIter, decode,
+    validate_publish_constraints,
 };
 pub use error::PacketError;
 pub use packet_types::{
@@ -27,4 +28,3 @@ pub use varint::{
     write_binary_data, write_utf8_string, write_variable_byte_integer,
     write_variable_byte_integer_len,
 };
-

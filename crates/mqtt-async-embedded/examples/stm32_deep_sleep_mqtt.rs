@@ -112,7 +112,10 @@ async fn main() {
         .with_clean_session(false); // Persistent session
 
     let mut client1: MqttClient<_, 4, 1024> = MqttClient::new(transport1, options1);
-    client1.connect().await.expect("Failed to connect in Cycle 1");
+    client1
+        .connect()
+        .await
+        .expect("Failed to connect in Cycle 1");
     println!("[Cycle 1] Connected to broker.");
 
     let sensor_data = b"temp=24.5C,batt=3.28V,soil_moisture=68%";
@@ -124,7 +127,10 @@ async fn main() {
 
     // Cleanly prepare for low-power sleep:
     // Disconnect MQTT session gracefully
-    client1.disconnect().await.expect("Failed to disconnect cleanly");
+    client1
+        .disconnect()
+        .await
+        .expect("Failed to disconnect cleanly");
     println!("[Cycle 1] Sent MQTT DISCONNECT to preserve broker session state.");
 
     // Store next rolling Packet ID into RTC backup register 0
@@ -132,7 +138,9 @@ async fn main() {
     rtc_backup
         .backup_u32(0, next_packet_id as u32)
         .expect("Failed to write to RTC backup domain");
-    println!("[Cycle 1] Saved session state (Next PacketID = {next_packet_id}) into RTC Backup Register 0.");
+    println!(
+        "[Cycle 1] Saved session state (Next PacketID = {next_packet_id}) into RTC Backup Register 0."
+    );
     println!("[Cycle 1] Entering Cortex-M STOP/STANDBY mode (consuming ~1.5 µA)...\n");
 
     // -------------------------------------------------------------
@@ -145,7 +153,9 @@ async fn main() {
         .restore_u32(0)
         .expect("Failed to read from RTC backup domain");
     let restored_packet_id = val as u16;
-    println!("[Cycle 2] Restored session state from RTC Backup: Next PacketID = {restored_packet_id}");
+    println!(
+        "[Cycle 2] Restored session state from RTC Backup: Next PacketID = {restored_packet_id}"
+    );
 
     let transport2 = Stm32SleepTransport {
         tx_bytes: 0,
@@ -158,7 +168,10 @@ async fn main() {
         .with_clean_session(false); // CleanSession=false resumes session
 
     let mut client2: MqttClient<_, 4, 1024> = MqttClient::new(transport2, options2);
-    client2.connect().await.expect("Failed to reconnect in Cycle 2");
+    client2
+        .connect()
+        .await
+        .expect("Failed to reconnect in Cycle 2");
     println!("[Cycle 2] Reconnected with persistent session intact.");
 
     let next_sample = b"temp=24.7C,batt=3.27V,soil_moisture=67%";

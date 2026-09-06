@@ -29,7 +29,9 @@ impl core::fmt::Display for SoftwareCryptoError {
         match self {
             Self::InvalidKeyLength => write!(f, "Invalid AES key length (expected 16 or 32 bytes)"),
             Self::InvalidIvLength => write!(f, "Invalid IV length (expected 16 bytes)"),
-            Self::InvalidDataLength => write!(f, "Data length is not a multiple of block size (16 bytes)"),
+            Self::InvalidDataLength => {
+                write!(f, "Data length is not a multiple of block size (16 bytes)")
+            }
             Self::DecryptionFailed => write!(f, "Decryption operation failed"),
         }
     }

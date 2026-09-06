@@ -30,9 +30,7 @@ fn bench_qos1_publish_encoding(c: &mut Criterion) {
         b.iter(|| {
             let mut pkt = Publish::new("devices/sensor/qos1", &payload, QoS::AtLeastOnce);
             pkt.packet_id = Some(42);
-            let len = pkt
-                .encode(&mut out_buffer, MqttVersion::V5)
-                .unwrap();
+            let len = pkt.encode(&mut out_buffer, MqttVersion::V5).unwrap();
             black_box(len);
         })
     });

@@ -11,7 +11,6 @@ use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use std::sync::Arc;
 use crate::eventloop::EventLoop;
 use crate::metrics::{ClientMetrics, MetricsSnapshot};
 use crate::options::ClientOptions;
@@ -19,6 +18,7 @@ use crate::types::{
     ClientError, ClientRequest, ConnectionStatus, PublishMessage, TopicSubscription,
 };
 use mqtt_packet::QoS;
+use std::sync::Arc;
 
 /// A lightweight, cheaply cloneable handle to communicate with the MQTT background driver.
 #[derive(Clone)]

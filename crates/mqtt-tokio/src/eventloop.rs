@@ -33,8 +33,8 @@ enum IncomingAction {
     Disconnect,
 }
 
-use std::sync::Arc;
 use crate::metrics::ClientMetrics;
+use std::sync::Arc;
 
 /// The internal asynchronous event loop managing the socket, MQTT state machine, and session data recovery.
 #[allow(clippy::type_complexity)]
@@ -612,7 +612,8 @@ impl EventLoop {
         transport.write_all(&self.tx_buf[..len]).await?;
         transport.flush().await?;
         self.metrics.inc_packets_sent();
-        self.metrics.set_inflight_publishes(self.inflight_publishes.len());
+        self.metrics
+            .set_inflight_publishes(self.inflight_publishes.len());
         self.last_tx = Instant::now();
         Ok(())
     }
@@ -715,8 +716,10 @@ impl EventLoop {
             time::sleep(Duration::from_millis(50)).await;
         }
 
-        self.metrics.set_inflight_publishes(self.inflight_publishes.len());
-        self.metrics.set_offline_queue_depth(self.offline_queue.len());
+        self.metrics
+            .set_inflight_publishes(self.inflight_publishes.len());
+        self.metrics
+            .set_offline_queue_depth(self.offline_queue.len());
 
         self.send_disconnect(transport).await
     }

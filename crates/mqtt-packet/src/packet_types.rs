@@ -34,7 +34,6 @@ impl From<QoS> for u8 {
     }
 }
 
-
 /// MQTT Protocol Version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

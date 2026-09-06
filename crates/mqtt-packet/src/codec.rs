@@ -145,10 +145,7 @@ impl FixedHeader {
 }
 
 /// Validates PUBLISH packet specific rules (MQTT 5.0 Section 2.2.1 / 3.3.1).
-pub fn validate_publish_constraints(
-    qos: QoS,
-    packet_id: Option<u16>,
-) -> Result<(), PacketError> {
+pub fn validate_publish_constraints(qos: QoS, packet_id: Option<u16>) -> Result<(), PacketError> {
     match (qos, packet_id) {
         (QoS::AtMostOnce, Some(_)) => Err(PacketError::PacketIdForbiddenForQoS0),
         (QoS::AtLeastOnce, None) | (QoS::ExactlyOnce, None) => {
@@ -169,7 +166,6 @@ pub trait DecodePacket<'a>: Sized {
     /// Decodes a packet from the provided buffer.
     fn decode(buf: &'a [u8], version: MqttVersion) -> Result<Self, PacketError>;
 }
-
 
 // --- CONNECT ---
 impl<'a> EncodePacket for Connect<'a> {
@@ -533,7 +529,6 @@ impl<'a> DecodePacket<'a> for Publish<'a> {
         })
     }
 }
-
 
 // --- Helper macro for PUBACK, PUBREC, PUBREL, PUBCOMP ---
 macro_rules! impl_ack_packet {
@@ -982,7 +977,6 @@ pub fn decode<'a>(
     let (fixed_hdr, _) = FixedHeader::decode(buf)?;
     let packet_type = fixed_hdr.packet_type;
     let packet = match packet_type {
-
         1 => MqttPacket::Connect(Connect::decode(buf, version)?),
         2 => MqttPacket::ConnAck(ConnAck::decode(buf, version)?),
         3 => MqttPacket::Publish(Publish::decode(buf, version)?),
