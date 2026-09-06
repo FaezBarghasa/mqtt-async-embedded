@@ -169,6 +169,11 @@ pub enum CodecError {
     BatchCapacityExceeded,
     PayloadTooLarge,
     UnsupportedQoS,
+    InvalidQoS(u8),
+    ReservedFlagViolation,
+    PacketIdRequiredForQoS12,
+    PacketIdForbiddenForQoS0,
+    InvalidRemainingLength,
 }
 
 impl From<PacketError> for CodecError {
@@ -183,6 +188,11 @@ impl From<PacketError> for CodecError {
             PacketError::BatchCapacityExceeded => Self::BatchCapacityExceeded,
             PacketError::PayloadTooLarge => Self::PayloadTooLarge,
             PacketError::UnsupportedQoS => Self::UnsupportedQoS,
+            PacketError::InvalidQoS(q) => Self::InvalidQoS(q),
+            PacketError::ReservedFlagViolation => Self::ReservedFlagViolation,
+            PacketError::PacketIdRequiredForQoS12 => Self::PacketIdRequiredForQoS12,
+            PacketError::PacketIdForbiddenForQoS0 => Self::PacketIdForbiddenForQoS0,
+            PacketError::InvalidRemainingLength => Self::InvalidRemainingLength,
         }
     }
 }
@@ -199,9 +209,15 @@ impl fmt::Display for CodecError {
             Self::BatchCapacityExceeded => write!(f, "Batch capacity exceeded"),
             Self::PayloadTooLarge => write!(f, "Payload too large"),
             Self::UnsupportedQoS => write!(f, "Unsupported QoS level"),
+            Self::InvalidQoS(q) => write!(f, "Invalid QoS wire value: {q}"),
+            Self::ReservedFlagViolation => write!(f, "Reserved flags violated specification"),
+            Self::PacketIdRequiredForQoS12 => write!(f, "Packet identifier required for QoS 1 or 2"),
+            Self::PacketIdForbiddenForQoS0 => write!(f, "Packet identifier forbidden for QoS 0"),
+            Self::InvalidRemainingLength => write!(f, "Invalid variable-byte remaining length"),
         }
     }
 }
+
 
 /// Errors originating from storage operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

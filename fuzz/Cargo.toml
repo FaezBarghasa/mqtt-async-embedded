@@ -10,9 +10,17 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 mqtt-packet = { path = "../crates/mqtt-packet" }
+mqtt-core = { path = "../crates/mqtt-core" }
 
 [[bin]]
 name = "fuzz_packet_decode"
 path = "fuzz_targets/fuzz_packet_decode.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fuzz_state_machine"
+path = "fuzz_targets/fuzz_state_machine.rs"
+test = false
+doc = false
+

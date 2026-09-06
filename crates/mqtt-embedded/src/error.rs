@@ -65,9 +65,23 @@ impl<T: TransportError> From<PacketError> for MqttError<T> {
             PacketError::BatchCapacityExceeded => MqttError::BatchCapacityExceeded,
             PacketError::PayloadTooLarge => MqttError::Protocol(ProtocolError::PayloadTooLarge),
             PacketError::UnsupportedQoS => MqttError::Protocol(ProtocolError::UnsupportedQoS),
+            PacketError::InvalidQoS(q) => MqttError::Protocol(ProtocolError::InvalidQoS(q)),
+            PacketError::ReservedFlagViolation => {
+                MqttError::Protocol(ProtocolError::ReservedFlagViolation)
+            }
+            PacketError::PacketIdRequiredForQoS12 => {
+                MqttError::Protocol(ProtocolError::PacketIdRequiredForQoS12)
+            }
+            PacketError::PacketIdForbiddenForQoS0 => {
+                MqttError::Protocol(ProtocolError::PacketIdForbiddenForQoS0)
+            }
+            PacketError::InvalidRemainingLength => {
+                MqttError::Protocol(ProtocolError::InvalidRemainingLength)
+            }
         }
     }
 }
+
 
 impl<T: TransportError> MqttError<T> {
     pub fn cast_transport_error<E: TransportError>(other: MqttError<E>) -> MqttError<T> {
@@ -126,7 +140,13 @@ pub enum ProtocolError {
     TooManyProperties,
     InvalidTopic,
     UnsupportedQoS,
+    InvalidQoS(u8),
+    ReservedFlagViolation,
+    PacketIdRequiredForQoS12,
+    PacketIdForbiddenForQoS0,
+    InvalidRemainingLength,
 }
+
 
 use core::fmt;
 
@@ -182,9 +202,15 @@ impl fmt::Display for ProtocolError {
             Self::TooManyProperties => write!(f, "Number of MQTT 5.0 properties exceeded capacity"),
             Self::InvalidTopic => write!(f, "Topic contains invalid characters or wildcards"),
             Self::UnsupportedQoS => write!(f, "Requested QoS level is not supported"),
+            Self::InvalidQoS(q) => write!(f, "Invalid QoS wire value: {q}"),
+            Self::ReservedFlagViolation => write!(f, "Reserved flags violated specification"),
+            Self::PacketIdRequiredForQoS12 => write!(f, "Packet identifier required for QoS 1 or 2"),
+            Self::PacketIdForbiddenForQoS0 => write!(f, "Packet identifier forbidden for QoS 0"),
+            Self::InvalidRemainingLength => write!(f, "Invalid variable-byte remaining length"),
         }
     }
 }
+
 
 impl fmt::Display for QuicErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

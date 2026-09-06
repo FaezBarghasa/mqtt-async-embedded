@@ -80,6 +80,30 @@ fn test_state_machine_invalid_transition() {
 }
 
 #[test]
+fn test_state_machine_disconnect_from_connecting_and_reconnecting() {
+    // Abort while connecting
+    let (next, action) = transition(ConnState::Connecting, StateEvent::DisconnectRequested).unwrap();
+    assert_eq!(next, ConnState::Disconnected);
+    assert_eq!(action, StateAction::NotifyDisconnected);
+
+    // Abort while waiting for connack
+    let (next, action) = transition(ConnState::WaitingForConnAck, StateEvent::DisconnectRequested).unwrap();
+    assert_eq!(next, ConnState::Disconnecting);
+    assert_eq!(action, StateAction::SendDisconnect);
+
+    // Abort while reconnecting
+    let (next, action) = transition(ConnState::Reconnecting { attempt: 3 }, StateEvent::DisconnectRequested).unwrap();
+    assert_eq!(next, ConnState::Disconnected);
+    assert_eq!(action, StateAction::NotifyDisconnected);
+
+    // KeepAlive tick while waiting for connack is harmless
+    let (next, action) = transition(ConnState::WaitingForConnAck, StateEvent::KeepAliveExpired).unwrap();
+    assert_eq!(next, ConnState::WaitingForConnAck);
+    assert_eq!(action, StateAction::None);
+}
+
+
+#[test]
 fn test_inflight_queue_and_collision_detection() {
     let mut queue: InflightQueue<8> = InflightQueue::new();
     assert!(queue.is_empty());

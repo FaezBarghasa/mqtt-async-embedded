@@ -106,3 +106,33 @@ jobs:
           cargo check --package mqtt-embedded --target ${{ matrix.target }} --no-default-features --features defmt
           cargo check --package mqtt-async-embedded --target ${{ matrix.target }} --no-default-features --features defmt
 
+  msrv:
+    name: Minimum Supported Rust Version (1.85.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust 1.85.0
+        uses: dtolnay/rust-toolchain@1.85.0
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+      - name: Check Workspace under MSRV
+        run: cargo check --workspace --all-features
+
+  broker-test:
+    name: Broker-in-the-Loop (Mosquitto)
+    runs-on: ubuntu-latest
+    services:
+      mosquitto:
+        image: eclipse-mosquitto:2
+        ports:
+          - 1883:1883
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+      - name: Run Integration Tests Against Broker
+        run: cargo test --test client_tests --all-features
+
+

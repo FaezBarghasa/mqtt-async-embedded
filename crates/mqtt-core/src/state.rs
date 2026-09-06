@@ -79,6 +79,19 @@ pub fn transition(
             ConnState::Reconnecting { attempt: 1 },
             StateAction::ScheduleReconnect { attempt: 1 },
         )),
+        (ConnState::WaitingForConnAck, StateEvent::KeepAliveExpired) => {
+            // Handshake is still in flight, keep-alive tick is ignored
+            Ok((ConnState::WaitingForConnAck, StateAction::None))
+        }
+        (ConnState::Connecting, StateEvent::DisconnectRequested) => {
+            Ok((ConnState::Disconnected, StateAction::NotifyDisconnected))
+        }
+        (ConnState::WaitingForConnAck, StateEvent::DisconnectRequested) => {
+            Ok((ConnState::Disconnecting, StateAction::SendDisconnect))
+        }
+        (ConnState::Reconnecting { .. }, StateEvent::DisconnectRequested) => {
+            Ok((ConnState::Disconnected, StateAction::NotifyDisconnected))
+        }
         (ConnState::Reconnecting { .. }, StateEvent::ConnectRequested) => {
             Ok((ConnState::Connecting, StateAction::None))
         }
@@ -97,3 +110,4 @@ pub fn transition(
         _ => Err(ProtocolError::StateMismatch),
     }
 }
+

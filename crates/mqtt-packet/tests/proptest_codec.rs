@@ -36,8 +36,9 @@ proptest! {
         retain in any::<bool>(),
         packet_id in 1u16..=65535,
     ) {
-        let qos = QoS::from(qos_raw);
+        let qos = QoS::try_from(qos_raw).unwrap();
         let mut pub_pkt = Publish::new(&topic, &payload, qos);
+
         pub_pkt.dup = dup;
         pub_pkt.retain = retain;
         if qos != QoS::AtMostOnce {
@@ -99,7 +100,8 @@ proptest! {
         qos_raw in 0u8..=2,
     ) {
         let mut sub = Subscribe::new(packet_id);
-        sub.add_topic(&topic, QoS::from(qos_raw)).unwrap();
+        let qos = QoS::try_from(qos_raw).unwrap();
+        sub.add_topic(&topic, qos).unwrap();
 
         let mut buf = [0u8; 256];
         let len = sub.encode(&mut buf, MqttVersion::V3_1_1).unwrap();
@@ -107,8 +109,9 @@ proptest! {
         prop_assert_eq!(decoded.packet_id, packet_id);
         prop_assert_eq!(decoded.topics.len(), 1);
         prop_assert_eq!(decoded.topics[0].0, topic.as_str());
-        prop_assert_eq!(decoded.topics[0].1, QoS::from(qos_raw));
+        prop_assert_eq!(decoded.topics[0].1, qos);
     }
+
 
     #[test]
     fn test_unsubscribe_roundtrip(
