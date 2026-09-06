@@ -56,32 +56,35 @@ impl mqtt_async_embedded::transport::MqttTransport for Stm32SleepTransport {
     }
 }
 
-/// Simulated STM32 RTC Backup Domain (Retention SRAM, survives STANDBY mode as long as VBAT is powered).
+/// Simulated STM32 RTC Backup Domain (e.g., RTC Backup Registers BKP0R..BKP31R).
 pub struct Stm32RtcBackupDomain {
-    storage: [u8; 128],
+    registers: [u32; 32],
 }
 
 impl Stm32RtcBackupDomain {
     pub const fn new() -> Self {
-        Self { storage: [0u8; 128] }
+        Self {
+            registers: [0u32; 32],
+        }
     }
 }
 
 impl RtcStorage for Stm32RtcBackupDomain {
-    fn read_rtc(&self, offset: usize, buf: &mut [u8]) -> Result<(), StorageError> {
-        if offset + buf.len() > self.storage.len() {
-            return Err(StorageError::OutOfBounds);
+    fn backup_u32(&mut self, reg_idx: u8, val: u32) -> Result<(), StorageError> {
+        let idx = reg_idx as usize;
+        if idx >= self.registers.len() {
+            return Err(StorageError::CapacityFull);
         }
-        buf.copy_from_slice(&self.storage[offset..offset + buf.len()]);
+        self.registers[idx] = val;
         Ok(())
     }
 
-    fn write_rtc(&mut self, offset: usize, buf: &[u8]) -> Result<(), StorageError> {
-        if offset + buf.len() > self.storage.len() {
-            return Err(StorageError::OutOfBounds);
+    fn restore_u32(&self, reg_idx: u8) -> Result<u32, StorageError> {
+        let idx = reg_idx as usize;
+        if idx >= self.registers.len() {
+            return Err(StorageError::KeyNotFound);
         }
-        self.storage[offset..offset + buf.len()].copy_from_slice(buf);
-        Ok(())
+        Ok(self.registers[idx])
     }
 }
 
@@ -124,12 +127,12 @@ async fn main() {
     client1.disconnect().await.expect("Failed to disconnect cleanly");
     println!("[Cycle 1] Sent MQTT DISCONNECT to preserve broker session state.");
 
-    // Store next rolling Packet ID (e.g., packet_id = 42) into RTC backup RAM
+    // Store next rolling Packet ID into RTC backup register 0
     let next_packet_id: u16 = 42;
     rtc_backup
-        .write_rtc(0, &next_packet_id.to_be_bytes())
+        .backup_u32(0, next_packet_id as u32)
         .expect("Failed to write to RTC backup domain");
-    println!("[Cycle 1] Saved session state (Next PacketID = {next_packet_id}) into RTC Retention SRAM.");
+    println!("[Cycle 1] Saved session state (Next PacketID = {next_packet_id}) into RTC Backup Register 0.");
     println!("[Cycle 1] Entering Cortex-M STOP/STANDBY mode (consuming ~1.5 µA)...\n");
 
     // -------------------------------------------------------------
@@ -137,12 +140,11 @@ async fn main() {
     // -------------------------------------------------------------
     println!("[Cycle 2] Woken up by RTC Alarm Interrupt!");
 
-    // Read stored Packet ID from RTC Backup RAM
-    let mut pid_bytes = [0u8; 2];
-    rtc_backup
-        .read_rtc(0, &mut pid_bytes)
+    // Read stored Packet ID from RTC Backup Register 0
+    let val = rtc_backup
+        .restore_u32(0)
         .expect("Failed to read from RTC backup domain");
-    let restored_packet_id = u16::from_be_bytes(pid_bytes);
+    let restored_packet_id = val as u16;
     println!("[Cycle 2] Restored session state from RTC Backup: Next PacketID = {restored_packet_id}");
 
     let transport2 = Stm32SleepTransport {
