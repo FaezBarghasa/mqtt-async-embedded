@@ -1,6 +1,6 @@
 [package]
 name = "mqtt-broker"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 authors = ["Faez Barghasa <faez.barghasa.org@gmail.com>"]
 description = "High-concurrency, memory-safe, pure-Rust MQTT broker engine with lock-free radix trie, redb persistence, and WebSockets."
@@ -20,10 +20,14 @@ parking_lot = "0.12"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-redb = "2.6"
-tokio-tungstenite = "0.26"
-futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "sink"] }
+redb = "4.3.0"
+tokio-tungstenite = "0.30.0"
+futures-util = { version = "0.3.31", default-features = false, features = [
+    "alloc",
+    "sink",
+] }
 bytes = "1.10"
+heapless = "0.9"
 
 [dev-dependencies]
 proptest = "1.11"

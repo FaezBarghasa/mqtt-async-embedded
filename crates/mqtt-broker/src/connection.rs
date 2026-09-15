@@ -9,10 +9,10 @@ use bytes::{Bytes, BytesMut};
 use heapless::Vec as HeaplessVec;
 use mqtt_core::server_state::{ServerAction, ServerConnState, ServerEvent, server_transition};
 use mqtt_packet::EncodePacket;
-use mqtt_packet::codec::{FixedHeader, RawPacketFrameIter, decode};
+use mqtt_packet::codec::{RawPacketFrameIter, decode};
 use mqtt_packet::packet_types::{
-    ConnAck, Disconnect, MqttPacket, MqttVersion, PingResp, PubAck, PubComp, PubRec, PubRel,
-    Publish, QoS, SubAck, UnsubAck,
+    ConnAck, MqttPacket, MqttVersion, PingResp, PubAck, PubComp, PubRec, Publish, SubAck,
+    UnsubAck,
 };
 use std::sync::Arc;
 use std::time::Duration;
