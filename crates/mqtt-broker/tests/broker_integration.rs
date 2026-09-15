@@ -3,15 +3,12 @@
 //! Validates TCP and WebSocket transport framing, subscription matching,
 //! QoS 1 acknowledgements, and retained message delivery.
 
-use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use heapless::Vec as HeaplessVec;
 use mqtt_broker::{Broker, BrokerServer};
 use mqtt_packet::EncodePacket;
-use mqtt_packet::codec::{FixedHeader, RawPacketFrameIter, decode};
+use mqtt_packet::codec::decode;
 use mqtt_packet::packet_types::{
-    ConnAck, Connect, MqttPacket, MqttVersion, PingReq, PingResp, PubAck, Publish, QoS, SubAck,
-    Subscribe,
+    Connect, MqttPacket, MqttVersion, PingReq, Publish, QoS, Subscribe,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
