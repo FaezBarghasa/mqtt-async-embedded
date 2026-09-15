@@ -9,6 +9,7 @@ members = [
     "crates/mqtt-tokio",
     "crates/mqtt-bridges",
     "crates/mqtt-async-embedded",
+    "crates/mqtt-broker",
     "benches",
 ]
 

@@ -1,0 +1,30 @@
+[package]
+name = "mqtt-broker"
+version = "1.6.0"
+edition = "2024"
+authors = ["Faez Barghasa <faez.barghasa.org@gmail.com>"]
+description = "High-concurrency, memory-safe, pure-Rust MQTT broker engine with lock-free radix trie, redb persistence, and WebSockets."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/FaezBarghasa/mqtt-async-embedded"
+documentation = "https://docs.rs/mqtt-broker"
+readme = "README.md"
+keywords = ["mqtt", "broker", "tokio", "async", "redb"]
+categories = ["asynchronous", "network-programming"]
+
+[dependencies]
+mqtt-packet = { path = "../mqtt-packet", version = "1.6.0" }
+mqtt-core = { path = "../mqtt-core", version = "1.6.0", features = ["std"] }
+tokio = { version = "1.47", features = ["full"] }
+dashmap = "6.2"
+parking_lot = "0.12"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+redb = "2.6"
+tokio-tungstenite = "0.26"
+futures-util = { version = "0.3.31", default-features = false, features = ["alloc", "sink"] }
+bytes = "1.10"
+
+[dev-dependencies]
+proptest = "1.11"
+tempfile = "3.27"
