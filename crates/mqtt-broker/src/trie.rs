@@ -51,6 +51,7 @@ impl TrieNode {
     }
 
     /// Recursively cleans up empty nodes to prevent memory leakage.
+    #[allow(dead_code)]
     fn is_empty(&self) -> bool {
         self.children.is_empty()
             && self.plus_child.read().is_none()
@@ -184,9 +185,9 @@ impl TopicTrie {
                     None => return Ok(false),
                 }
             } else {
-                match curr.children.get(seg) {
-                    Some(child) => {
-                        let child_node = child.clone();
+                let child_opt = curr.children.get(seg).map(|r| r.value().clone());
+                match child_opt {
+                    Some(child_node) => {
                         if idx == segments.len() - 1 {
                             return Ok(child_node.exact_subs.remove(client_id).is_some());
                         }
