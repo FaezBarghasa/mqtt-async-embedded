@@ -155,14 +155,14 @@ impl Broker {
             session.subscriptions.insert(filter.to_string(), qos);
 
             // Persist session if not clean session
-            if !session.clean_session {
-                if let Some(ref store) = self.persistence {
-                    let stored = StoredSession {
-                        client_id: client_id.to_string(),
-                        subscriptions: session.subscriptions.clone(),
-                    };
-                    let _ = store.save_session(&stored);
-                }
+            if !session.clean_session
+                && let Some(ref store) = self.persistence
+            {
+                let stored = StoredSession {
+                    client_id: client_id.to_string(),
+                    subscriptions: session.subscriptions.clone(),
+                };
+                let _ = store.save_session(&stored);
             }
 
             // Deliver any retained messages matching the newly subscribed filter
@@ -204,14 +204,14 @@ impl Broker {
         let mut session = session_arc.lock();
         session.subscriptions.remove(filter);
 
-        if !session.clean_session {
-            if let Some(ref store) = self.persistence {
-                let stored = StoredSession {
-                    client_id: client_id.to_string(),
-                    subscriptions: session.subscriptions.clone(),
-                };
-                let _ = store.save_session(&stored);
-            }
+        if !session.clean_session
+            && let Some(ref store) = self.persistence
+        {
+            let stored = StoredSession {
+                client_id: client_id.to_string(),
+                subscriptions: session.subscriptions.clone(),
+            };
+            let _ = store.save_session(&stored);
         }
 
         Ok(removed)

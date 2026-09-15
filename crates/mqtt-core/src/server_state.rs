@@ -13,10 +13,7 @@ pub enum ServerConnState {
     /// Transport accepted; waiting for initial `CONNECT` packet.
     AwaitingConnect,
     /// Successfully authenticated & handshaked.
-    Connected {
-        clean_start: bool,
-        keep_alive: u16,
-    },
+    Connected { clean_start: bool, keep_alive: u16 },
     /// Connection terminated or disconnected.
     Disconnected,
 }

@@ -19,7 +19,9 @@
   - `ZeroCopyTransport`: Direct DMA ring buffer packet referencing.
   - `Clock`: Abstract monotonic clock for keep-alive timeouts and backoff jitter.
   - `Storage`: Key-value persistence abstraction for persistent sessions.
-- **Pure State Machine:** Deterministic `transition(state, event) -> Result<(ConnState, StateAction), ProtocolError>` pure function for complete testability without physical I/O.
+- **Pure State Machines:**
+  - Client state machine: `transition(state, event) -> Result<(ConnState, StateAction), ProtocolError>` for client connection lifecycle.
+  - Server state machine: `server_transition(&mut state, event) -> Result<ServerAction, ProtocolError>` for broker connection handling and protocol enforcement.
 - **In-flight Collision Tracker:** Bounded `InflightQueue<N>` with $O(1)$ packet-ID index and out-of-order collision detection.
 - **Unified Error Model:** Hierarchical `MqttError<E>` cleanly mapping transport, protocol, codec, storage, and crypto failure modes.
 

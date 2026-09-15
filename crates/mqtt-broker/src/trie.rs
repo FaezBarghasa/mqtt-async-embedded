@@ -289,14 +289,20 @@ impl TopicTrie {
 
         // 1. Exact match child
         if let Some(child) = node.children.get(seg) {
-            self.match_recursive(child.value(), next_segments, is_system_topic, false, matched);
+            self.match_recursive(
+                child.value(),
+                next_segments,
+                is_system_topic,
+                false,
+                matched,
+            );
         }
 
         // 2. Single-level wildcard '+' child (skipped at root for system topics)
-        if !(is_root && is_system_topic) {
-            if let Some(ref plus_child) = *node.plus_child.read() {
-                self.match_recursive(plus_child, next_segments, is_system_topic, false, matched);
-            }
+        if !(is_root && is_system_topic)
+            && let Some(ref plus_child) = *node.plus_child.read()
+        {
+            self.match_recursive(plus_child, next_segments, is_system_topic, false, matched);
         }
     }
 }
@@ -351,7 +357,8 @@ mod tests {
     fn test_system_topic_protection() {
         let trie = TopicTrie::new();
         trie.subscribe("sub1", "#", QoS::AtMostOnce).unwrap();
-        trie.subscribe("sub2", "+/monitor", QoS::AtMostOnce).unwrap();
+        trie.subscribe("sub2", "+/monitor", QoS::AtMostOnce)
+            .unwrap();
         trie.subscribe("sub3", "$SYS/#", QoS::AtMostOnce).unwrap();
 
         // Standard wildcards should not match $SYS topics

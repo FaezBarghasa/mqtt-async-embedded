@@ -5,7 +5,7 @@
 use super::{PersistenceError, PersistenceStore, StoredRetainedMessage, StoredSession};
 use bytes::Bytes;
 use mqtt_packet::QoS;
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -39,7 +39,7 @@ impl RedbPersistenceStore {
             .commit()
             .map_err(|e| PersistenceError::Database(e.to_string()))?;
 
-        Ok(Self { db: Arc::new(db) })
+        Ok(Self { db: Arc::new(db) })`````````````````````````````````````````````````````````````````````````````````
     }
 }
 
@@ -102,8 +102,7 @@ impl PersistenceStore for RedbPersistenceStore {
             .map_err(|e| PersistenceError::Database(e.to_string()))?;
 
         for entry_res in iter {
-            let (key, value) =
-                entry_res.map_err(|e| PersistenceError::Database(e.to_string()))?;
+            let (key, value) = entry_res.map_err(|e| PersistenceError::Database(e.to_string()))?;
             let val_slice = value.value();
             if val_slice.is_empty() {
                 continue;
@@ -192,8 +191,7 @@ impl PersistenceStore for RedbPersistenceStore {
             .map_err(|e| PersistenceError::Database(e.to_string()))?;
 
         for entry_res in iter {
-            let (key, value) =
-                entry_res.map_err(|e| PersistenceError::Database(e.to_string()))?;
+            let (key, value) = entry_res.map_err(|e| PersistenceError::Database(e.to_string()))?;
             let slice = value.value();
             if slice.len() < 2 {
                 continue;

@@ -19,8 +19,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Starting mqtt-broker daemon...");
 
     // Persistence initialization (default ./mqtt_broker.redb)
-    let persistence_path = std::env::var("MQTT_BROKER_DATA_DIR")
-        .unwrap_or_else(|_| "mqtt_broker.redb".to_string());
+    let persistence_path =
+        std::env::var("MQTT_BROKER_DATA_DIR").unwrap_or_else(|_| "mqtt_broker.redb".to_string());
     let persistence = match RedbPersistenceStore::open(&persistence_path) {
         Ok(store) => {
             tracing::info!(path = %persistence_path, "ACID persistence active (redb)");

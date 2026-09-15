@@ -68,10 +68,10 @@ impl SessionState {
         if let Some(ref sender) = self.sender {
             match sender.try_send(msg.clone()) {
                 Ok(()) => {
-                    if msg.qos != QoS::AtMostOnce {
-                        if let Some(pid) = msg.packet_id {
-                            self.inflight_outbound.insert(pid, msg);
-                        }
+                    if msg.qos != QoS::AtMostOnce
+                        && let Some(pid) = msg.packet_id
+                    {
+                        self.inflight_outbound.insert(pid, msg);
                     }
                     true
                 }
@@ -113,10 +113,10 @@ impl SessionState {
                     self.offline_queue.push_front(msg);
                     break;
                 }
-                if msg.qos != QoS::AtMostOnce {
-                    if let Some(pid) = msg.packet_id {
-                        self.inflight_outbound.insert(pid, msg);
-                    }
+                if msg.qos != QoS::AtMostOnce
+                    && let Some(pid) = msg.packet_id
+                {
+                    self.inflight_outbound.insert(pid, msg);
                 }
             }
         }
@@ -156,7 +156,8 @@ impl SessionRegistry {
                 true,
                 self.max_offline_queue,
             )));
-            self.sessions.insert(client_id.to_string(), Arc::clone(&session));
+            self.sessions
+                .insert(client_id.to_string(), Arc::clone(&session));
             (session, false)
         } else if let Some(existing) = self.sessions.get(client_id) {
             let session = Arc::clone(existing.value());
@@ -167,7 +168,8 @@ impl SessionRegistry {
                 false,
                 self.max_offline_queue,
             )));
-            self.sessions.insert(client_id.to_string(), Arc::clone(&session));
+            self.sessions
+                .insert(client_id.to_string(), Arc::clone(&session));
             (session, false)
         }
     }

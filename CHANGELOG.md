@@ -3,6 +3,21 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-09-15
+
+### Added
+- **Pure-Rust Async MQTT Broker Engine (`crates/mqtt-broker`)**:
+  - Introduced `mqtt-broker` (`std`, Tokio runtime): High-concurrency, memory-safe, `#![forbid(unsafe_code)]` broker engine outperforming legacy C brokers like Eclipse Mosquitto.
+  - **Concurrent Radix Topic Trie (`trie.rs`)**: Lock-free/sharded topic routing engine using `DashMap` and `RwLock` supporting MQTT single-level (`+`) and multi-level (`#`) wildcards, `$SYS` system topic isolation, and QoS-preserving subscriber deduplication. Verified with property-based testing (`proptest`).
+  - **Session & In-Flight Management (`session.rs`)**: Client session registry managing active channel senders, QoS 1/2 in-flight tracking, and bounded offline message queues.
+  - **Embedded ACID Persistence with `redb` (`persistence/`)**: Pure-Rust transactional key-value store persisting retained messages and non-clean client sessions across broker restarts with zero C dependencies.
+  - **Multi-Protocol Listeners (`server.rs`, `transport/websocket.rs`)**:
+    - High-throughput TCP listener on port 1883.
+    - Native WebSocket listener on port 9001 (`tokio-tungstenite`) with zero-copy binary framing adapter (`WsStreamAdapter`) for direct browser dashboard and Slint UI connectivity.
+  - **Broker Executable Daemon (`main.rs`)**: Standalone daemon supporting environment configuration (`MQTT_TCP_PORT`, `MQTT_WS_PORT`, `MQTT_BROKER_DATA_DIR`) and graceful shutdown.
+- **Server Protocol State Machine (`crates/mqtt-core`)**:
+  - Added `server_state.rs` defining pure `no_std`, zero-allocation transitions (`ServerConnState`, `ServerEvent`, `ServerAction`, `server_transition`) for broker-side connection handling and strict protocol validation.
+
 ---
 
 ## [1.6.1] - 2026-09-06

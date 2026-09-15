@@ -11,8 +11,7 @@ use mqtt_core::server_state::{ServerAction, ServerConnState, ServerEvent, server
 use mqtt_packet::EncodePacket;
 use mqtt_packet::codec::{RawPacketFrameIter, decode};
 use mqtt_packet::packet_types::{
-    ConnAck, MqttPacket, MqttVersion, PingResp, PubAck, PubComp, PubRec, Publish, SubAck,
-    UnsubAck,
+    ConnAck, MqttPacket, MqttVersion, PingResp, PubAck, PubComp, PubRec, Publish, SubAck, UnsubAck,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +21,17 @@ use tokio::time::Instant;
 
 const READ_BUFFER_SIZE: usize = 65536;
 const OUTBOUND_QUEUE_SIZE: usize = 128;
+
+struct ConnectionContext<'a> {
+    broker: &'a Arc<Broker>,
+    conn_state: &'a mut ServerConnState,
+    client_id: &'a mut Option<String>,
+    clean_session: &'a mut bool,
+    version: &'a mut MqttVersion,
+    keep_alive_dur: &'a mut Duration,
+    outbound_tx: &'a mpsc::Sender<OutboundMessage>,
+    encode_buf: &'a mut [u8],
+}
 
 /// Runs the connection actor for a connected client stream.
 pub async fn handle_connection<S>(mut stream: S, broker: Arc<Broker>)
@@ -92,24 +102,25 @@ where
                                     cursor += frame_len;
 
                                     if let Ok(Some(packet)) = decode(frame, version) {
-                                        if let Err(should_terminate) = process_incoming_packet(
+                                        let mut ctx = ConnectionContext {
+                                            broker: &broker,
+                                            conn_state: &mut conn_state,
+                                            client_id: &mut client_id,
+                                            clean_session: &mut clean_session,
+                                            version: &mut version,
+                                            keep_alive_dur: &mut keep_alive_dur,
+                                            outbound_tx: &outbound_tx,
+                                            encode_buf: &mut encode_buf,
+                                        };
+                                        if let Err(true) = process_incoming_packet(
                                             packet,
                                             &mut stream,
-                                            &broker,
-                                            &mut conn_state,
-                                            &mut client_id,
-                                            &mut clean_session,
-                                            &mut version,
-                                            &mut keep_alive_dur,
-                                            &outbound_tx,
-                                            &mut encode_buf,
+                                            &mut ctx,
                                         ).await {
-                                            if should_terminate {
-                                                if let Some(ref cid) = client_id {
-                                                    broker.disconnect_client(cid, clean_session);
-                                                }
-                                                return;
+                                            if let Some(ref cid) = client_id {
+                                                broker.disconnect_client(cid, clean_session);
                                             }
+                                            return;
                                         }
                                     }
                                 }
@@ -154,14 +165,7 @@ where
 async fn process_incoming_packet<S>(
     packet: MqttPacket<'_>,
     stream: &mut S,
-    broker: &Arc<Broker>,
-    conn_state: &mut ServerConnState,
-    client_id: &mut Option<String>,
-    clean_session: &mut bool,
-    version: &mut MqttVersion,
-    keep_alive_dur: &mut Duration,
-    outbound_tx: &mpsc::Sender<OutboundMessage>,
-    encode_buf: &mut [u8],
+    ctx: &mut ConnectionContext<'_>,
 ) -> Result<(), bool>
 where
     S: AsyncWrite + Unpin,
@@ -174,9 +178,9 @@ where
                 connect.client_id.to_string()
             };
 
-            *client_id = Some(cid.clone());
-            *clean_session = connect.clean_session;
-            *version = if connect.properties.is_empty() {
+            *ctx.client_id = Some(cid.clone());
+            *ctx.clean_session = connect.clean_session;
+            *ctx.version = if connect.properties.is_empty() {
                 MqttVersion::V3_1_1
             } else {
                 MqttVersion::V5
@@ -187,7 +191,7 @@ where
             } else {
                 0
             };
-            *keep_alive_dur = if keep_alive_secs > 0 {
+            *ctx.keep_alive_dur = if keep_alive_secs > 0 {
                 Duration::from_secs((keep_alive_secs as u64 * 3) / 2)
             } else {
                 Duration::ZERO
@@ -199,17 +203,21 @@ where
                 assigned_client_id: connect.client_id.is_empty(),
             };
 
-            let action = server_transition(conn_state, event).map_err(|_| true)?;
+            let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
             if let ServerAction::SendConnAck {
                 session_present,
                 reason_code,
             } = action
             {
-                let (_, is_present) = broker
+                let (_, is_present) = ctx
+                    .broker
                     .sessions()
                     .get_or_create(&cid, connect.clean_session);
-                let _ = broker.sessions().attach_sender(&cid, outbound_tx.clone());
+                let _ = ctx
+                    .broker
+                    .sessions()
+                    .attach_sender(&cid, ctx.outbound_tx.clone());
 
                 let connack = ConnAck {
                     session_present: if connect.clean_session {
@@ -221,8 +229,11 @@ where
                     properties: HeaplessVec::new(),
                 };
 
-                if let Ok(len) = connack.encode(encode_buf, *version) {
-                    stream.write_all(&encode_buf[..len]).await.map_err(|_| true)?;
+                if let Ok(len) = connack.encode(ctx.encode_buf, *ctx.version) {
+                    stream
+                        .write_all(&ctx.encode_buf[..len])
+                        .await
+                        .map_err(|_| true)?;
                     let _ = stream.flush().await;
                 }
             }
@@ -236,15 +247,12 @@ where
                 retain: publish.retain,
             };
 
-            let action = server_transition(conn_state, event).map_err(|_| true)?;
+            let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
             let payload_bytes = Bytes::copy_from_slice(publish.payload);
-            let _ = broker.publish(
-                publish.topic,
-                payload_bytes,
-                publish.qos,
-                publish.retain,
-            );
+            let _ = ctx
+                .broker
+                .publish(publish.topic, payload_bytes, publish.qos, publish.retain);
 
             match action {
                 ServerAction::SendPubAck { packet_id } => {
@@ -253,8 +261,11 @@ where
                         reason_code: 0,
                         properties: HeaplessVec::new(),
                     };
-                    if let Ok(len) = puback.encode(encode_buf, *version) {
-                        stream.write_all(&encode_buf[..len]).await.map_err(|_| true)?;
+                    if let Ok(len) = puback.encode(ctx.encode_buf, *ctx.version) {
+                        stream
+                            .write_all(&ctx.encode_buf[..len])
+                            .await
+                            .map_err(|_| true)?;
                         let _ = stream.flush().await;
                     }
                 }
@@ -264,8 +275,11 @@ where
                         reason_code: 0,
                         properties: HeaplessVec::new(),
                     };
-                    if let Ok(len) = pubrec.encode(encode_buf, *version) {
-                        stream.write_all(&encode_buf[..len]).await.map_err(|_| true)?;
+                    if let Ok(len) = pubrec.encode(ctx.encode_buf, *ctx.version) {
+                        stream
+                            .write_all(&ctx.encode_buf[..len])
+                            .await
+                            .map_err(|_| true)?;
                         let _ = stream.flush().await;
                     }
                 }
@@ -277,7 +291,7 @@ where
             let event = ServerEvent::PubRelReceived {
                 packet_id: pubrel.packet_id,
             };
-            let action = server_transition(conn_state, event).map_err(|_| true)?;
+            let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
             if let ServerAction::SendPubComp { packet_id } = action {
                 let pubcomp = PubComp {
@@ -285,8 +299,11 @@ where
                     reason_code: 0,
                     properties: HeaplessVec::new(),
                 };
-                if let Ok(len) = pubcomp.encode(encode_buf, *version) {
-                    stream.write_all(&encode_buf[..len]).await.map_err(|_| true)?;
+                if let Ok(len) = pubcomp.encode(ctx.encode_buf, *ctx.version) {
+                    stream
+                        .write_all(&ctx.encode_buf[..len])
+                        .await
+                        .map_err(|_| true)?;
                     let _ = stream.flush().await;
                 }
             }
@@ -296,14 +313,14 @@ where
             let event = ServerEvent::SubscribeReceived {
                 packet_id: sub.packet_id,
             };
-            let action = server_transition(conn_state, event).map_err(|_| true)?;
+            let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
             if let ServerAction::ProcessSubscribe { packet_id } = action {
-                let cid = client_id.as_deref().unwrap_or("anonymous");
+                let cid = ctx.client_id.as_deref().unwrap_or("anonymous");
                 let mut reason_codes: HeaplessVec<u8, 8> = HeaplessVec::new();
 
                 for (topic, qos) in sub.topics {
-                    let _ = broker.subscribe(cid, topic, qos);
+                    let _ = ctx.broker.subscribe(cid, topic, qos);
                     let _ = reason_codes.push(qos as u8);
                 }
 
@@ -313,8 +330,11 @@ where
                     properties: HeaplessVec::new(),
                 };
 
-                if let Ok(len) = suback.encode(encode_buf, *version) {
-                    stream.write_all(&encode_buf[..len]).await.map_err(|_| true)?;
+                if let Ok(len) = suback.encode(ctx.encode_buf, *ctx.version) {
+                    stream
+                        .write_all(&ctx.encode_buf[..len])
+                        .await
+                        .map_err(|_| true)?;
                     let _ = stream.flush().await;
                 }
             }
@@ -324,14 +344,14 @@ where
             let event = ServerEvent::UnsubscribeReceived {
                 packet_id: unsub.packet_id,
             };
-            let action = server_transition(conn_state, event).map_err(|_| true)?;
+            let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
             if let ServerAction::ProcessUnsubscribe { packet_id } = action {
-                let cid = client_id.as_deref().unwrap_or("anonymous");
+                let cid = ctx.client_id.as_deref().unwrap_or("anonymous");
                 let mut reason_codes: HeaplessVec<u8, 8> = HeaplessVec::new();
 
                 for topic in unsub.topics {
-                    let _ = broker.unsubscribe(cid, topic);
+                    let _ = ctx.broker.unsubscribe(cid, topic);
                     let _ = reason_codes.push(0x00);
                 }
 
@@ -341,8 +361,11 @@ where
                     properties: HeaplessVec::new(),
                 };
 
-                if let Ok(len) = unsuback.encode(encode_buf, *version) {
-                    stream.write_all(&encode_buf[..len]).await.map_err(|_| true)?;
+                if let Ok(len) = unsuback.encode(ctx.encode_buf, *ctx.version) {
+                    stream
+                        .write_all(&ctx.encode_buf[..len])
+                        .await
+                        .map_err(|_| true)?;
                     let _ = stream.flush().await;
                 }
             }
@@ -350,12 +373,15 @@ where
 
         MqttPacket::PingReq => {
             let event = ServerEvent::PingReqReceived;
-            let action = server_transition(conn_state, event).map_err(|_| true)?;
+            let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
             if let ServerAction::SendPingResp = action {
                 let pingresp = PingResp;
-                if let Ok(len) = pingresp.encode(encode_buf, *version) {
-                    stream.write_all(&encode_buf[..len]).await.map_err(|_| true)?;
+                if let Ok(len) = pingresp.encode(ctx.encode_buf, *ctx.version) {
+                    stream
+                        .write_all(&ctx.encode_buf[..len])
+                        .await
+                        .map_err(|_| true)?;
                     let _ = stream.flush().await;
                 }
             }
@@ -363,7 +389,7 @@ where
 
         MqttPacket::Disconnect(_) => {
             let event = ServerEvent::DisconnectReceived;
-            let _ = server_transition(conn_state, event);
+            let _ = server_transition(ctx.conn_state, event);
             return Err(true); // Terminate connection loop gracefully
         }
 
