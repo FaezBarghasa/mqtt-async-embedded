@@ -8,6 +8,7 @@ use crate::session::OutboundMessage;
 use bytes::{Bytes, BytesMut};
 use heapless::Vec as HeaplessVec;
 use mqtt_core::server_state::{ServerAction, ServerConnState, ServerEvent, server_transition};
+use mqtt_packet::EncodePacket;
 use mqtt_packet::codec::{FixedHeader, RawPacketFrameIter, decode};
 use mqtt_packet::packet_types::{
     ConnAck, Disconnect, MqttPacket, MqttVersion, PingResp, PubAck, PubComp, PubRec, PubRel,
@@ -216,7 +217,7 @@ where
                     } else {
                         is_present || session_present
                     },
-                    reason_code: reason_code as u8,
+                    reason_code: u8::from(reason_code),
                     properties: HeaplessVec::new(),
                 };
 

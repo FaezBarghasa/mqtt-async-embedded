@@ -79,6 +79,42 @@ impl From<u8> for ReasonCode {
     }
 }
 
+impl From<ReasonCode> for u8 {
+    fn from(code: ReasonCode) -> Self {
+        match code {
+            ReasonCode::Success => 0,
+            ReasonCode::UnacceptableProtocolVersion => 1,
+            ReasonCode::IdentifierRejected => 2,
+            ReasonCode::ServerUnavailable => 3,
+            ReasonCode::BadUserNameOrPassword => 4,
+            ReasonCode::NotAuthorized => 5,
+            ReasonCode::ServerBusy => 137,
+            ReasonCode::BadAuthenticationMethod => 140,
+            ReasonCode::KeepAliveTimeout => 141,
+            ReasonCode::SessionTakenOver => 142,
+            ReasonCode::TopicFilterInvalid => 143,
+            ReasonCode::TopicNameInvalid => 144,
+            ReasonCode::ReceiveMaximumExceeded => 147,
+            ReasonCode::TopicAliasInvalid => 148,
+            ReasonCode::PacketTooLarge => 149,
+            ReasonCode::MessageRateTooHigh => 150,
+            ReasonCode::QuotaExceeded => 151,
+            ReasonCode::AdministrativeAction => 152,
+            ReasonCode::PayloadFormatInvalid => 153,
+            ReasonCode::RetainNotSupported => 154,
+            ReasonCode::QoSNotSupported => 155,
+            ReasonCode::UseAnotherServer => 156,
+            ReasonCode::ServerMoved => 157,
+            ReasonCode::SharedSubscriptionsNotSupported => 158,
+            ReasonCode::ConnectionRateExceeded => 159,
+            ReasonCode::MaximumConnectTime => 160,
+            ReasonCode::SubscriptionIdentifiersNotSupported => 161,
+            ReasonCode::WildcardSubscriptionsNotSupported => 162,
+            ReasonCode::Other(c) => c,
+        }
+    }
+}
+
 impl fmt::Display for ReasonCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

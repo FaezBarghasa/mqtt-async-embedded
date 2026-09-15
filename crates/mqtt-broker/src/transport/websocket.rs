@@ -102,7 +102,7 @@ where
             match Pin::new(&mut this.ws).poll_ready(cx) {
                 Poll::Ready(Ok(())) => {
                     let data = this.write_buf.split().freeze();
-                    if let Err(e) = Pin::new(&mut this.ws).start_send(Message::Binary(data.to_vec()))
+                    if let Err(e) = Pin::new(&mut this.ws).start_send(Message::Binary(data))
                     {
                         return Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, e)));
                     }
