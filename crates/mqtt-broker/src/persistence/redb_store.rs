@@ -39,7 +39,7 @@ impl RedbPersistenceStore {
             .commit()
             .map_err(|e| PersistenceError::Database(e.to_string()))?;
 
-        Ok(Self { db: Arc::new(db) })`````````````````````````````````````````````````````````````````````````````````
+        Ok(Self { db: Arc::new(db) })
     }
 }
 
