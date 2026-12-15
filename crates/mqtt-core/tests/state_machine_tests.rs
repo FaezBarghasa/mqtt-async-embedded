@@ -191,3 +191,43 @@ fn test_sans_io_engine_qos2_disjoint_ids_and_watchdog() {
     assert_eq!(wdt.0, 1);
     assert_eq!(engine.tx_pending(), &[0xC0, 0x00]);
 }
+
+#[test]
+fn test_bipbuffer_wrap_and_straddle_linearization() {
+    use mqtt_core::RxFrameBuffer;
+
+    let mut rx: RxFrameBuffer<16> = RxFrameBuffer::new();
+    // Fill 14 bytes (e.g. 7 PINGRESPs), consume 12 bytes (leaving 2 bytes at [12..14])
+    for i in 0..7 {
+        let spare = rx.spare_mut();
+        spare[0] = 0xD0;
+        spare[1] = 0x00;
+        rx.commit(2);
+        let _ = i;
+    }
+    assert_eq!(rx.next_frame_len().unwrap(), Some(2));
+    rx.consume(12); // read = 12, a_end = 14
+
+    // Write 2 more bytes at tail [14..16], then wrap into region B [0..2]
+    let s1 = rx.spare_mut();
+    assert_eq!(s1.len(), 2);
+    s1[0] = 0xD0;
+    s1[1] = 0x00;
+    rx.commit(2); // a_end = 16
+
+    // Now spare_mut() wraps to region B [0..12]
+    let s2 = rx.spare_mut();
+    assert_eq!(s2.len(), 12);
+    // Write a 4-byte CONNACK straddling or in B
+    s2[..4].copy_from_slice(&[0x20, 0x02, 0x00, 0x00]);
+    rx.commit(4);
+
+    // Consume the 2 PINGRESPs in region A -> O(1) wrap to region B
+    assert_eq!(rx.next_frame_len().unwrap(), Some(2));
+    rx.consume(2);
+    assert_eq!(rx.next_frame_len().unwrap(), Some(2));
+    rx.consume(2);
+    // Now reading directly from linearized/wrapped CONNACK
+    assert_eq!(rx.next_frame_len().unwrap(), Some(4));
+    assert_eq!(rx.as_slice(), &[0x20, 0x02, 0x00, 0x00]);
+}

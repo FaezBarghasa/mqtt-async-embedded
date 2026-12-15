@@ -27,7 +27,8 @@ pub struct MqttEngine<
     rx_frame: RxFrameBuffer<RX_CAP>,
     pending_consume: usize,
     tx_buf: [u8; TX_CAP],
-    tx_len: usize,
+    tx_start: usize,
+    tx_end: usize,
     pub outbound: InflightQueue<MAX_INFLIGHT>,
     pub inbound_qos2: InboundQos2<MAX_INFLIGHT>,
 }
@@ -47,7 +48,8 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             rx_frame: RxFrameBuffer::new(),
             pending_consume: 0,
             tx_buf: [0u8; TX_CAP],
-            tx_len: 0,
+            tx_start: 0,
+            tx_end: 0,
             outbound: InflightQueue::new(),
             inbound_qos2: InboundQos2::new(),
         }
@@ -91,51 +93,79 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
     /// Pending encoded bytes waiting to be written to the transport.
     #[inline]
     pub fn tx_pending(&self) -> &[u8] {
-        &self.tx_buf[..self.tx_len]
+        &self.tx_buf[self.tx_start..self.tx_end]
     }
 
-    /// Advances the TX buffer after `n` bytes were written to the transport.
+    /// Advances the TX buffer after `n` bytes were written to the transport (O(1), zero memmove).
     #[inline]
     pub fn tx_advance(&mut self, n: usize, now_ms: u32) {
-        let count = n.min(self.tx_len);
+        let avail = self.tx_end - self.tx_start;
+        let count = n.min(avail);
         if count > 0 {
-            if count < self.tx_len {
-                self.tx_buf.copy_within(count..self.tx_len, 0);
+            self.tx_start += count;
+            if self.tx_start == self.tx_end {
+                self.tx_start = 0;
+                self.tx_end = 0;
             }
-            self.tx_len -= count;
             self.last_tx_ms = now_ms;
         }
     }
 
     /// Appends encoded bytes to the TX queue.
     pub fn queue_tx(&mut self, data: &[u8]) -> Result<(), ProtocolError> {
+        if self.tx_end + data.len() > TX_CAP && self.tx_start > 0 {
+            let len = self.tx_end - self.tx_start;
+            self.tx_buf.copy_within(self.tx_start..self.tx_end, 0);
+            self.tx_start = 0;
+            self.tx_end = len;
+        }
         let end = self
-            .tx_len
+            .tx_end
             .checked_add(data.len())
             .ok_or(ProtocolError::MalformedPacket)?;
         if end > TX_CAP {
             return Err(ProtocolError::MalformedPacket);
         }
-        self.tx_buf[self.tx_len..end].copy_from_slice(data);
-        self.tx_len = end;
+        self.tx_buf[self.tx_end..end].copy_from_slice(data);
+        self.tx_end = end;
         Ok(())
     }
 
     fn queue_packet_into<P: EncodePacket>(
         tx_buf: &mut [u8; TX_CAP],
-        tx_len: &mut usize,
+        tx_start: &mut usize,
+        tx_end: &mut usize,
         version: MqttVersion,
         pkt: &P,
     ) -> Result<(), ProtocolError> {
-        let len = pkt
-            .encode(&mut tx_buf[*tx_len..], version)
-            .map_err(|_| ProtocolError::MalformedPacket)?;
-        *tx_len += len;
-        Ok(())
+        match pkt.encode(&mut tx_buf[*tx_end..], version) {
+            Ok(len) => {
+                *tx_end += len;
+                Ok(())
+            }
+            Err(_) if *tx_start > 0 => {
+                let pending = *tx_end - *tx_start;
+                tx_buf.copy_within(*tx_start..*tx_end, 0);
+                *tx_start = 0;
+                *tx_end = pending;
+                let len = pkt
+                    .encode(&mut tx_buf[*tx_end..], version)
+                    .map_err(|_| ProtocolError::MalformedPacket)?;
+                *tx_end += len;
+                Ok(())
+            }
+            Err(_) => Err(ProtocolError::MalformedPacket),
+        }
     }
 
     fn queue_packet<P: EncodePacket>(&mut self, pkt: &P) -> Result<(), ProtocolError> {
-        Self::queue_packet_into(&mut self.tx_buf, &mut self.tx_len, self.version, pkt)
+        Self::queue_packet_into(
+            &mut self.tx_buf,
+            &mut self.tx_start,
+            &mut self.tx_end,
+            self.version,
+            pkt,
+        )
     }
 
     /// Periodic timer tick: pets the hardware watchdog and queues `PINGREQ` if keep-alive/2 elapsed.
@@ -171,10 +201,11 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             .next_frame_len()
             .map_err(|_| ProtocolError::MalformedPacket)?
         else {
-            return Ok((None, &self.tx_buf[..self.tx_len]));
+            return Ok((None, &self.tx_buf[self.tx_start..self.tx_end]));
         };
 
         self.pending_consume = frame_len;
+        // Split-borrow `rx_frame` (immutable) and `tx_buf`/`state` (mutable)
         let slice = &self.rx_frame.as_slice()[..frame_len];
         let parsed = decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)?;
 
@@ -227,7 +258,8 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             Some(AckReply::Ack(pid)) => {
                 Self::queue_packet_into(
                     &mut self.tx_buf,
-                    &mut self.tx_len,
+                    &mut self.tx_start,
+                    &mut self.tx_end,
                     self.version,
                     &PubAck::new(pid),
                 )?;
@@ -235,7 +267,8 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             Some(AckReply::Rec(pid)) => {
                 Self::queue_packet_into(
                     &mut self.tx_buf,
-                    &mut self.tx_len,
+                    &mut self.tx_start,
+                    &mut self.tx_end,
                     self.version,
                     &PubRec::new(pid),
                 )?;
@@ -243,7 +276,8 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             Some(AckReply::Rel(pid)) => {
                 Self::queue_packet_into(
                     &mut self.tx_buf,
-                    &mut self.tx_len,
+                    &mut self.tx_start,
+                    &mut self.tx_end,
                     self.version,
                     &PubRel::new(pid),
                 )?;
@@ -251,7 +285,8 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             Some(AckReply::Comp(pid)) => {
                 Self::queue_packet_into(
                     &mut self.tx_buf,
-                    &mut self.tx_len,
+                    &mut self.tx_start,
+                    &mut self.tx_end,
                     self.version,
                     &PubComp::new(pid),
                 )?;
@@ -259,7 +294,7 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             None => {}
         }
 
-        Ok((parsed, &self.tx_buf[..self.tx_len]))
+        Ok((parsed, &self.tx_buf[self.tx_start..self.tx_end]))
     }
 
     /// Processes the next complete MQTT frame in `rx_frame` (if any),

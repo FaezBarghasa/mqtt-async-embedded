@@ -69,4 +69,20 @@ proptest! {
             Err(TrieError::InvalidSingleLevelWildcard)
         );
     }
+
+    #[test]
+    fn test_differential_topic_matches_filter_vs_trie(
+        filter in "(a|b|\\+|#)(/(a|b|\\+)){0,3}(/#)?",
+        topic in "(a|b|c)(/(a|b|c)){0,3}"
+    ) {
+        if TopicTrie::validate_topic_filter(&filter).is_ok()
+            && TopicTrie::validate_topic_name(&topic).is_ok()
+        {
+            let trie = TopicTrie::new();
+            trie.subscribe("c1", &filter, QoS::AtMostOnce).unwrap();
+            let trie_matched = !trie.match_topic(&topic).is_empty();
+            let fast_matched = TopicTrie::topic_matches_filter(&filter, &topic);
+            prop_assert_eq!(fast_matched, trie_matched);
+        }
+    }
 }
