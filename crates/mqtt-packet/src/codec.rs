@@ -353,7 +353,15 @@ impl<'a> DecodePacket<'a> for Connect<'a> {
             None
         };
 
+        let decoded_version = match protocol_level {
+            3 => MqttVersion::V3,
+            4 => MqttVersion::V3_1_1,
+            5 => MqttVersion::V5,
+            _ => version,
+        };
+
         Ok(Connect {
+            version: decoded_version,
             client_id,
             keep_alive,
             clean_session,
@@ -422,57 +430,93 @@ impl<'a> EncodePacket for ConnAck<'a> {
 }
 
 // --- PUBLISH ---
+/// Encodes only the Fixed + Variable Header (+ V5 properties) for a PUBLISH packet,
+/// returning the header length so `payload` can be transmitted zero-copy via `send_vectored`.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_publish_header(
+    buf: &mut [u8],
+    topic: &str,
+    qos: QoS,
+    dup: bool,
+    retain: bool,
+    packet_id: Option<u16>,
+    properties: &[crate::properties::Property<'_>],
+    payload_len: usize,
+    version: MqttVersion,
+) -> Result<usize, PacketError> {
+    if topic.is_empty() {
+        return Err(PacketError::MalformedPacket);
+    }
+    let mut flags = 0x30;
+    if dup {
+        flags |= 0x08;
+    }
+    flags |= (qos as u8) << 1;
+    if retain {
+        flags |= 0x01;
+    }
+
+    let topic_bytes = topic.len();
+    if topic_bytes > u16::MAX as usize {
+        return Err(PacketError::PayloadTooLarge);
+    }
+    let pid_len = if qos != QoS::AtMostOnce { 2 } else { 0 };
+    let props_len = if version == MqttVersion::V5 {
+        crate::properties::properties_encoded_len(properties)?
+    } else {
+        0
+    };
+
+    let var_header_len = 2 + topic_bytes + pid_len + props_len;
+    let remaining_len = var_header_len
+        .checked_add(payload_len)
+        .ok_or(PacketError::PayloadTooLarge)?;
+    let vbi_len = crate::varint::varint_len(remaining_len)?;
+    let header_len = 1 + vbi_len + var_header_len;
+
+    if buf.len() < header_len {
+        return Err(PacketError::BufferTooSmall);
+    }
+
+    buf[0] = flags;
+    let mut cursor = 1;
+    cursor += write_variable_byte_integer_len(&mut buf[cursor..], remaining_len)?;
+    cursor += write_utf8_string(&mut buf[cursor..], topic)?;
+
+    if qos != QoS::AtMostOnce {
+        let pid = packet_id.unwrap_or(1);
+        buf[cursor..cursor + 2].copy_from_slice(&pid.to_be_bytes());
+        cursor += 2;
+    }
+
+    if version == MqttVersion::V5 {
+        write_properties(&mut cursor, buf, properties)?;
+    }
+
+    Ok(cursor)
+}
+
 impl<'a> EncodePacket for Publish<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        let mut flags = 0x30; // 0x30 = PUBLISH
-        if self.dup {
-            flags |= 0x08;
-        }
-        flags |= (self.qos as u8) << 1;
-        if self.retain {
-            flags |= 0x01;
-        }
-
-        let mut cursor = 0;
-        *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = flags;
-        cursor += 1;
-
-        let remaining_len_pos = cursor;
-        cursor += 4;
-        let content_start = cursor;
-
-        cursor += write_utf8_string(
-            buf.get_mut(cursor..).ok_or(PacketError::BufferTooSmall)?,
+        let header_len = encode_publish_header(
+            buf,
             self.topic,
+            self.qos,
+            self.dup,
+            self.retain,
+            self.packet_id,
+            &self.properties,
+            self.payload.len(),
+            version,
         )?;
 
-        if self.qos != QoS::AtMostOnce {
-            let pid = self.packet_id.unwrap_or(1);
-            buf.get_mut(cursor..cursor + 2)
-                .ok_or(PacketError::BufferTooSmall)?
-                .copy_from_slice(&pid.to_be_bytes());
-            cursor += 2;
-        }
-
-        if version == MqttVersion::V5 {
-            write_properties(&mut cursor, buf, &self.properties)?;
-        }
-
-        let end = cursor + self.payload.len();
-        buf.get_mut(cursor..end)
+        let end = header_len
+            .checked_add(self.payload.len())
+            .ok_or(PacketError::PayloadTooLarge)?;
+        buf.get_mut(header_len..end)
             .ok_or(PacketError::BufferTooSmall)?
             .copy_from_slice(self.payload);
-        cursor = end;
-
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(end)
     }
 }
 
@@ -988,8 +1032,18 @@ pub fn decode<'a>(
         9 => MqttPacket::SubAck(SubAck::decode(buf, version)?),
         10 => MqttPacket::Unsubscribe(Unsubscribe::decode(buf, version)?),
         11 => MqttPacket::UnsubAck(UnsubAck::decode(buf, version)?),
-        12 => MqttPacket::PingReq,
-        13 => MqttPacket::PingResp,
+        12 => {
+            if fixed_hdr.remaining_length != 0 {
+                return Err(PacketError::MalformedPacket);
+            }
+            MqttPacket::PingReq
+        }
+        13 => {
+            if fixed_hdr.remaining_length != 0 {
+                return Err(PacketError::MalformedPacket);
+            }
+            MqttPacket::PingResp
+        }
         14 => MqttPacket::Disconnect(Disconnect::decode(buf, version)?),
         _ => return Err(PacketError::InvalidPacketType(packet_type)),
     };
@@ -1025,7 +1079,13 @@ impl<'a> Iterator for RawPacketFrameIter<'a> {
 
         match peek_variable_byte_integer(&slice[1..]) {
             Ok((remaining_len, len_bytes)) => {
-                let total_packet_len = 1 + len_bytes + remaining_len;
+                let total_packet_len = match 1usize
+                    .checked_add(len_bytes)
+                    .and_then(|v| v.checked_add(remaining_len))
+                {
+                    Some(len) => len,
+                    None => return Some(Err(PacketError::PayloadTooLarge)),
+                };
                 if slice.len() < total_packet_len {
                     // Packet is partially received
                     return None;
@@ -1034,6 +1094,7 @@ impl<'a> Iterator for RawPacketFrameIter<'a> {
                 self.offset += total_packet_len;
                 Some(Ok(packet_slice))
             }
+            Err(PacketError::IncompletePacket) => None,
             Err(e) => Some(Err(e)),
         }
     }

@@ -45,6 +45,22 @@ pub fn peek_variable_byte_integer(buf: &[u8]) -> Result<(usize, usize), PacketEr
     Ok((value, i + 1))
 }
 
+/// Returns the number of bytes required to encode `val` as an MQTT variable-byte integer.
+#[inline]
+pub const fn varint_len(val: usize) -> Result<usize, PacketError> {
+    if val <= 127 {
+        Ok(1)
+    } else if val <= 16_383 {
+        Ok(2)
+    } else if val <= 2_097_151 {
+        Ok(3)
+    } else if val <= 268_435_455 {
+        Ok(4)
+    } else {
+        Err(PacketError::PayloadTooLarge)
+    }
+}
+
 /// Writes a variable-byte integer to the buffer, advancing the cursor.
 pub fn write_variable_byte_integer(
     cursor: &mut usize,

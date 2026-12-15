@@ -11,6 +11,7 @@
 extern crate std;
 
 pub mod error;
+pub mod framing;
 pub mod inflight;
 pub mod server_state;
 pub mod state;
@@ -19,7 +20,11 @@ pub mod traits;
 pub use error::{
     CodecError, CryptoErrorKind, MqttError, ProtocolError, ReasonCode, StorageErrorKind,
 };
-pub use inflight::{InflightEntry, InflightQueue, InflightStatus};
+pub use framing::RxFrameBuffer;
+pub use inflight::{InboundQos2, InflightEntry, InflightQueue, InflightStatus};
 pub use server_state::{ServerAction, ServerConnState, ServerEvent, server_transition};
 pub use state::{ConnState, StateAction, StateEvent, transition};
-pub use traits::{Clock, Storage, Transport, TransportError, VectoredTransport, ZeroCopyTransport};
+pub use traits::{
+    Clock, NoopWatchdog, Storage, Transport, TransportError, VectoredTransport, Watchdog,
+    ZeroCopyTransport,
+};

@@ -71,6 +71,7 @@ impl<'a> Will<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Connect<'a> {
+    pub version: MqttVersion,
     pub clean_session: bool,
     pub keep_alive: u16,
     pub client_id: &'a str,
@@ -83,6 +84,7 @@ pub struct Connect<'a> {
 impl<'a> Connect<'a> {
     pub fn new(client_id: &'a str, keep_alive: u16, clean_session: bool) -> Self {
         Self {
+            version: MqttVersion::V3_1_1,
             client_id,
             keep_alive,
             clean_session,

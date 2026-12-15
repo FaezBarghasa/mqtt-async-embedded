@@ -1,15 +1,16 @@
 [package]
 name = "mqtt-async-embedded"
-version = "1.6.0"
-edition = "2024"
-authors = ["Faez Barghasa <faez.barghasa.org@gmail.com>"]
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 description = "High-performance, async, no_std-compatible MQTT client for embedded systems with multi-packet batching and QUIC/H3 support."
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/FaezBarghasa/mqtt-async-embedded"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/mqtt-async-embedded"
 readme = "../../README.md"
-keywords = ["mqtt", "async", "embedded", "embassy", "no_std", "quic"]
-categories = ["embedded", "no-std", "asynchronous", "network-programming"]
+keywords.workspace = true
+categories.workspace = true
 
 [dependencies]
 mqtt-packet = { path = "../mqtt-packet", version = "1.6.0" }
@@ -29,7 +30,6 @@ defmt = { version = "1.0", optional = true }
 embassy-time = "0.5"
 embassy-net = { version = "0.9.1", optional = true }
 nom = { version = "8", optional = true }
-futures = { version = "0.3.31", default-features = false }
 futures-util = { version = "0.3.31", default-features = false, features = [
     "alloc",
     "sink",
@@ -99,7 +99,6 @@ tokio-quic = [
     "dep:quinn",
     "dep:rustls",
 ]
-v5 = []
 defmt = [
     "dep:defmt",
     "mqtt-core/defmt",

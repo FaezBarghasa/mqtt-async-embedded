@@ -1,0 +1,21 @@
+{
+  "usage_records": [],
+  "savings_records": [
+    {
+      "timestamp": 1797335093,
+      "session_id": "cli_run",
+      "category": "condenser",
+      "original_bytes": 16696,
+      "saved_bytes": 13148,
+      "estimated_tokens_saved": 3287
+    },
+    {
+      "timestamp": 1797335098,
+      "session_id": "cli_run",
+      "category": "condenser",
+      "original_bytes": 4190,
+      "saved_bytes": 3143,
+      "estimated_tokens_saved": 785
+    }
+  ]
+}

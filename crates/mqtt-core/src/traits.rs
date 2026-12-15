@@ -79,3 +79,18 @@ pub trait Storage {
     /// Removes a record from storage by key.
     async fn remove(&mut self, key: &[u8]) -> Result<(), Self::Error>;
 }
+
+/// Hardware watchdog refresh hook for safety-critical bare-metal firmware.
+pub trait Watchdog {
+    /// Pets/refreshes the hardware watchdog timer.
+    fn pet(&mut self);
+}
+
+/// No-op watchdog implementation for host tests or non-safety-critical targets.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopWatchdog;
+
+impl Watchdog for NoopWatchdog {
+    #[inline]
+    fn pet(&mut self) {}
+}

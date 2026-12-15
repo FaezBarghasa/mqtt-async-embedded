@@ -336,6 +336,20 @@ pub fn read_properties<'a>(
     Ok(properties)
 }
 
+/// Returns the total encoded byte length of `properties` including the leading varint length.
+pub fn properties_encoded_len(properties: &[RawProperty]) -> Result<usize, PacketError> {
+    let mut total_prop_len = 0usize;
+    for prop in properties {
+        total_prop_len = total_prop_len
+            .checked_add(1 + prop.data.len())
+            .ok_or(PacketError::PayloadTooLarge)?;
+    }
+    let vbi_len = crate::varint::varint_len(total_prop_len)?;
+    vbi_len
+        .checked_add(total_prop_len)
+        .ok_or(PacketError::PayloadTooLarge)
+}
+
 /// Writes MQTT v5 properties to the buffer.
 pub fn write_properties(
     cursor: &mut usize,

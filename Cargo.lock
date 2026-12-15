@@ -1419,7 +1419,6 @@ dependencies = [
  "embedded-hal-async",
  "embedded-io-async 0.7.0",
  "env_logger",
- "futures",
  "futures-util",
  "heapless 0.9.1",
  "log",

@@ -126,3 +126,51 @@ impl<const N: usize> InflightQueue<N> {
         self.last_acked_id = None;
     }
 }
+
+/// Independent inbound QoS 2 packet identifier tracker.
+///
+/// MQTT outbound and inbound Packet Identifiers are disjoint 16-bit namespaces.
+/// Tracking inbound QoS 2 `PUBREC` -> `PUBREL` separately prevents collisions
+/// with outbound QoS 1/2 publishes sharing the same numeric `packet_id`.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct InboundQos2<const N: usize> {
+    packet_ids: Vec<u16, N>,
+}
+
+impl<const N: usize> Default for InboundQos2<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> InboundQos2<N> {
+    pub const fn new() -> Self {
+        Self {
+            packet_ids: Vec::new(),
+        }
+    }
+
+    /// Records an inbound QoS 2 `packet_id` after sending `PUBREC`.
+    pub fn track(&mut self, packet_id: u16) -> Result<(), u16> {
+        if self.packet_ids.contains(&packet_id) {
+            return Ok(());
+        }
+        self.packet_ids.push(packet_id).map_err(|_| packet_id)
+    }
+
+    /// Completes an inbound QoS 2 exchange upon receiving `PUBREL`.
+    pub fn handle_pubrel(&mut self, packet_id: u16) -> bool {
+        if let Some(pos) = self.packet_ids.iter().position(|&id| id == packet_id) {
+            self.packet_ids.swap_remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears all tracked inbound QoS 2 IDs.
+    pub fn clear(&mut self) {
+        self.packet_ids.clear();
+    }
+}
