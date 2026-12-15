@@ -11,8 +11,8 @@ extern crate std;
 
 pub mod client;
 pub mod error;
-pub mod inflight;
 pub mod nb_client;
+pub mod split;
 pub mod stream_writer;
 pub mod transport;
 
@@ -20,8 +20,9 @@ pub use client::{
     ConnectionState, MqttClient, MqttEvent, MqttOptions, PublishMessage, QuicMqttClient, StreamMode,
 };
 pub use error::{ConnectReasonCode, ErrorPlaceHolder, MqttError, ProtocolError, QuicErrorKind};
-pub use inflight::{InflightEntry, InflightQueue, InflightStatus};
+pub use mqtt_core::inflight::{self, InboundQos2, InflightEntry, InflightQueue, InflightStatus};
 pub use nb_client::{NbFrameReader, NonBlockingTransport};
+pub use split::{MqttSplitReader, MqttSplitWriter, SplitProtocolState};
 pub use stream_writer::MqttStreamWriter;
 pub use transport::{
     EmbeddedIoError, EmbeddedIoSplitTransport, EmbeddedIoTransport, MqttQuicRecvStream,

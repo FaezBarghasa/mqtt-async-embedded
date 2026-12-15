@@ -5,7 +5,7 @@
 use embassy_time::{Duration, Instant};
 use heapless::Vec;
 use mqtt_core::RxFrameBuffer;
-use mqtt_core::inflight::InboundQos2;
+use mqtt_core::inflight::{InboundQos2, InflightQueue};
 use mqtt_packet::{
     Connect, Disconnect, EncodePacket, MqttPacket, MqttVersion, PingReq, Property, PubAck, PubComp,
     PubRec, PubRel, Publish, QoS, SubAck, Subscribe, UnsubAck, Unsubscribe,
@@ -13,7 +13,6 @@ use mqtt_packet::{
 };
 
 use crate::error::{ConnectReasonCode, MqttError, ProtocolError};
-use crate::inflight::InflightQueue;
 use crate::stream_writer::MqttStreamWriter;
 use crate::transport::{MqttQuicTransport, MqttTransport, TransportError};
 
@@ -296,7 +295,9 @@ where
             .map_err(MqttError::from)?;
 
         if let Some(pid) = packet_id {
-            self.inflight.track_outbound(pid, qos)?;
+            self.inflight
+                .push(pid, qos)
+                .map_err(|_| MqttError::InflightQueueFull)?;
         }
 
         self.transport.send(&self.tx_buffer[..len]).await?;
@@ -341,7 +342,9 @@ where
         .map_err(MqttError::from)?;
 
         if let Some(pid) = packet_id {
-            self.inflight.track_outbound(pid, qos)?;
+            self.inflight
+                .push(pid, qos)
+                .map_err(|_| MqttError::InflightQueueFull)?;
         }
 
         self.transport
@@ -369,7 +372,9 @@ where
         for msg in messages {
             let packet_id = if msg.qos != QoS::AtMostOnce {
                 let pid = self.get_next_packet_id();
-                self.inflight.track_outbound(pid, msg.qos)?;
+                self.inflight
+                    .push(pid, msg.qos)
+                    .map_err(|_| MqttError::InflightQueueFull)?;
                 Some(pid)
             } else {
                 None
@@ -424,57 +429,37 @@ where
         }
 
         let packet_id = if qos != QoS::AtMostOnce {
-            let pid = self.get_next_packet_id();
-            self.inflight.track_outbound(pid, qos)?;
-            Some(pid)
+            Some(self.get_next_packet_id())
         } else {
             None
         };
 
-        let mut variable_header_len = 2 + topic.len();
-        if packet_id.is_some() {
-            variable_header_len += 2;
-        }
-        if self.options.version == MqttVersion::V5 {
-            variable_header_len += 1;
-        }
-
-        let remaining_len = variable_header_len + total_payload_len;
-
-        let mut header_buf = [0u8; 16];
-        let mut flags = 0x30;
-        flags |= (qos as u8) << 1;
-        header_buf[0] = flags;
-
-        let len_bytes =
-            mqtt_packet::write_variable_byte_integer_len(&mut header_buf[1..], remaining_len)
-                .map_err(MqttError::from)?;
-
-        let total_fixed_header_len = 1 + len_bytes;
-        self.transport
-            .send(&header_buf[..total_fixed_header_len])
-            .await?;
-
-        let mut var_buf = [0u8; 256];
-        let mut var_cursor = 0;
-        var_cursor += mqtt_packet::write_utf8_string(&mut var_buf[var_cursor..], topic)
-            .map_err(MqttError::from)?;
+        let mut hdr = [0u8; 272];
+        let hdr_len = encode_publish_header(
+            &mut hdr,
+            topic,
+            qos,
+            false,
+            false,
+            packet_id,
+            &[],
+            total_payload_len,
+            self.options.version,
+        )
+        .map_err(MqttError::from)?;
 
         if let Some(pid) = packet_id {
-            var_buf[var_cursor..var_cursor + 2].copy_from_slice(&pid.to_be_bytes());
-            var_cursor += 2;
+            self.inflight
+                .push(pid, qos)
+                .map_err(|_| MqttError::InflightQueueFull)?;
         }
 
-        if self.options.version == MqttVersion::V5 {
-            var_buf[var_cursor] = 0;
-            var_cursor += 1;
-        }
-
-        self.transport.send(&var_buf[..var_cursor]).await?;
+        self.transport.send(&hdr[..hdr_len]).await?;
         self.last_tx_time = Instant::now();
 
         Ok(MqttStreamWriter::new(
             &mut self.transport,
+            &mut self.state,
             total_payload_len,
         ))
     }
@@ -572,63 +557,87 @@ where
 
         let parsed = decode(&self.rx_frame.as_slice()[..frame_len], self.options.version)?;
         match parsed {
-            Some(MqttPacket::Publish(p)) => {
+            Some(packet) => {
+                Self::process_decoded_packet(
+                    &mut self.transport,
+                    &mut self.tx_buffer,
+                    &mut self.inflight,
+                    &mut self.inbound_qos2,
+                    &mut self.state,
+                    self.options.version,
+                    packet,
+                )
+                .await
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn process_decoded_packet<'p>(
+        transport: &mut T,
+        tx_buffer: &mut [u8; BUF_SIZE],
+        inflight: &mut InflightQueue<MAX_INFLIGHT>,
+        inbound_qos2: &mut InboundQos2<MAX_INFLIGHT>,
+        state: &mut ConnectionState,
+        version: MqttVersion,
+        packet: MqttPacket<'p>,
+    ) -> Result<Option<MqttEvent<'p>>, MqttError<T::Error>>
+    where
+        T::Error: TransportError,
+    {
+        match packet {
+            MqttPacket::Publish(p) => {
                 match (p.qos, p.packet_id) {
                     (QoS::AtLeastOnce, Some(pid)) => {
-                        let puback = PubAck::new(pid);
-                        let len = puback
-                            .encode(&mut self.tx_buffer, self.options.version)
+                        let len = PubAck::new(pid)
+                            .encode(tx_buffer, version)
                             .map_err(MqttError::from)?;
-                        self.transport.send(&self.tx_buffer[..len]).await?;
+                        transport.send(&tx_buffer[..len]).await?;
                     }
                     (QoS::ExactlyOnce, Some(pid)) => {
-                        self.inbound_qos2
+                        inbound_qos2
                             .track(pid)
                             .map_err(|_| MqttError::InflightQueueFull)?;
-                        let pubrec = PubRec::new(pid);
-                        let len = pubrec
-                            .encode(&mut self.tx_buffer, self.options.version)
+                        let len = PubRec::new(pid)
+                            .encode(tx_buffer, version)
                             .map_err(MqttError::from)?;
-                        self.transport.send(&self.tx_buffer[..len]).await?;
+                        transport.send(&tx_buffer[..len]).await?;
                     }
                     _ => {}
                 }
-
                 Ok(Some(MqttEvent::Publish(p)))
             }
-            Some(MqttPacket::PubAck(ack)) => {
-                self.inflight.handle_puback(ack.packet_id);
+            MqttPacket::PubAck(ack) => {
+                inflight.acknowledge(ack.packet_id);
                 Ok(Some(MqttEvent::PubAck(ack)))
             }
-            Some(MqttPacket::PubRec(rec)) => {
-                if self.inflight.handle_pubrec(rec.packet_id) {
-                    let pubrel = PubRel::new(rec.packet_id);
-                    let len = pubrel
-                        .encode(&mut self.tx_buffer, self.options.version)
+            MqttPacket::PubRec(rec) => {
+                if inflight.mark_pubrel_sent(rec.packet_id) {
+                    let len = PubRel::new(rec.packet_id)
+                        .encode(tx_buffer, version)
                         .map_err(MqttError::from)?;
-                    self.transport.send(&self.tx_buffer[..len]).await?;
+                    transport.send(&tx_buffer[..len]).await?;
                 }
                 Ok(Some(MqttEvent::PubRec(rec)))
             }
-            Some(MqttPacket::PubRel(rel)) => {
-                if self.inbound_qos2.handle_pubrel(rel.packet_id) {
-                    let pubcomp = PubComp::new(rel.packet_id);
-                    let len = pubcomp
-                        .encode(&mut self.tx_buffer, self.options.version)
+            MqttPacket::PubRel(rel) => {
+                if inbound_qos2.handle_pubrel(rel.packet_id) {
+                    let len = PubComp::new(rel.packet_id)
+                        .encode(tx_buffer, version)
                         .map_err(MqttError::from)?;
-                    self.transport.send(&self.tx_buffer[..len]).await?;
+                    transport.send(&tx_buffer[..len]).await?;
                 }
                 Ok(Some(MqttEvent::PubRel(rel)))
             }
-            Some(MqttPacket::PubComp(comp)) => {
-                self.inflight.handle_pubcomp(comp.packet_id);
+            MqttPacket::PubComp(comp) => {
+                inflight.acknowledge(comp.packet_id);
                 Ok(Some(MqttEvent::PubComp(comp)))
             }
-            Some(MqttPacket::SubAck(suback)) => Ok(Some(MqttEvent::SubAck(suback))),
-            Some(MqttPacket::UnsubAck(unsuback)) => Ok(Some(MqttEvent::UnsubAck(unsuback))),
-            Some(MqttPacket::PingResp) => Ok(Some(MqttEvent::PingResp)),
-            Some(MqttPacket::Disconnect(_)) => {
-                self.state = ConnectionState::Disconnected;
+            MqttPacket::SubAck(suback) => Ok(Some(MqttEvent::SubAck(suback))),
+            MqttPacket::UnsubAck(unsuback) => Ok(Some(MqttEvent::UnsubAck(unsuback))),
+            MqttPacket::PingResp => Ok(Some(MqttEvent::PingResp)),
+            MqttPacket::Disconnect(_) => {
+                *state = ConnectionState::Disconnected;
                 Ok(Some(MqttEvent::Disconnect))
             }
             _ => Ok(None),
@@ -697,74 +706,19 @@ where
             offset += frame_len;
             self.pending_consume = offset;
 
-            if let Some(packet) = decode(frame, self.options.version)? {
-                match packet {
-                    MqttPacket::Publish(p) => {
-                        match (p.qos, p.packet_id) {
-                            (QoS::AtLeastOnce, Some(pid)) => {
-                                let puback = PubAck::new(pid);
-                                let len = puback
-                                    .encode(&mut self.tx_buffer, self.options.version)
-                                    .map_err(MqttError::from)?;
-                                self.transport.send(&self.tx_buffer[..len]).await?;
-                            }
-                            (QoS::ExactlyOnce, Some(pid)) => {
-                                self.inbound_qos2
-                                    .track(pid)
-                                    .map_err(|_| MqttError::InflightQueueFull)?;
-                                let pubrec = PubRec::new(pid);
-                                let len = pubrec
-                                    .encode(&mut self.tx_buffer, self.options.version)
-                                    .map_err(MqttError::from)?;
-                                self.transport.send(&self.tx_buffer[..len]).await?;
-                            }
-                            _ => {}
-                        }
-                        let _ = events.push(MqttEvent::Publish(p));
-                    }
-                    MqttPacket::PubAck(ack) => {
-                        self.inflight.handle_puback(ack.packet_id);
-                        let _ = events.push(MqttEvent::PubAck(ack));
-                    }
-                    MqttPacket::PubRec(rec) => {
-                        if self.inflight.handle_pubrec(rec.packet_id) {
-                            let pubrel = PubRel::new(rec.packet_id);
-                            let len = pubrel
-                                .encode(&mut self.tx_buffer, self.options.version)
-                                .map_err(MqttError::from)?;
-                            self.transport.send(&self.tx_buffer[..len]).await?;
-                        }
-                        let _ = events.push(MqttEvent::PubRec(rec));
-                    }
-                    MqttPacket::PubRel(rel) => {
-                        if self.inbound_qos2.handle_pubrel(rel.packet_id) {
-                            let pubcomp = PubComp::new(rel.packet_id);
-                            let len = pubcomp
-                                .encode(&mut self.tx_buffer, self.options.version)
-                                .map_err(MqttError::from)?;
-                            self.transport.send(&self.tx_buffer[..len]).await?;
-                        }
-                        let _ = events.push(MqttEvent::PubRel(rel));
-                    }
-                    MqttPacket::PubComp(comp) => {
-                        self.inflight.handle_pubcomp(comp.packet_id);
-                        let _ = events.push(MqttEvent::PubComp(comp));
-                    }
-                    MqttPacket::SubAck(suback) => {
-                        let _ = events.push(MqttEvent::SubAck(suback));
-                    }
-                    MqttPacket::UnsubAck(unsuback) => {
-                        let _ = events.push(MqttEvent::UnsubAck(unsuback));
-                    }
-                    MqttPacket::PingResp => {
-                        let _ = events.push(MqttEvent::PingResp);
-                    }
-                    MqttPacket::Disconnect(_) => {
-                        self.state = ConnectionState::Disconnected;
-                        let _ = events.push(MqttEvent::Disconnect);
-                    }
-                    _ => {}
-                }
+            if let Some(packet) = decode(frame, self.options.version)?
+                && let Some(ev) = Self::process_decoded_packet(
+                    &mut self.transport,
+                    &mut self.tx_buffer,
+                    &mut self.inflight,
+                    &mut self.inbound_qos2,
+                    &mut self.state,
+                    self.options.version,
+                    packet,
+                )
+                .await?
+            {
+                let _ = events.push(ev);
             }
         }
 

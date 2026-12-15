@@ -1,21 +1,38 @@
 //! # Zero-RAM Chunk and Direct DMA Stream Writer
 //!
 //! Allows streaming payloads directly over the wire chunk-by-chunk or from DMA buffers.
+//! Dropping an incomplete writer marks the client `Disconnected` to prevent wire desync.
 
+use crate::client::ConnectionState;
 use crate::error::{MqttError, ProtocolError};
 use crate::transport::{MqttTransport, TransportError};
 
 /// Active stream writer for publishing arbitrary length payloads with zero buffer allocations.
 pub struct MqttStreamWriter<'a, T: MqttTransport> {
     transport: &'a mut T,
+    client_state: &'a mut ConnectionState,
     total_len: usize,
     bytes_remaining: usize,
 }
 
+impl<'a, T: MqttTransport> Drop for MqttStreamWriter<'a, T> {
+    fn drop(&mut self) {
+        if self.bytes_remaining > 0 {
+            // Wire frame was started but never completed; connection stream is now desynced.
+            *self.client_state = ConnectionState::Disconnected;
+        }
+    }
+}
+
 impl<'a, T: MqttTransport> MqttStreamWriter<'a, T> {
-    pub(crate) fn new(transport: &'a mut T, total_payload_len: usize) -> Self {
+    pub(crate) fn new(
+        transport: &'a mut T,
+        client_state: &'a mut ConnectionState,
+        total_payload_len: usize,
+    ) -> Self {
         Self {
             transport,
+            client_state,
             total_len: total_payload_len,
             bytes_remaining: total_payload_len,
         }

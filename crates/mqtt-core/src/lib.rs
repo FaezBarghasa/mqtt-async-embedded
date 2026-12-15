@@ -10,6 +10,7 @@
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod engine;
 pub mod error;
 pub mod framing;
 pub mod inflight;
@@ -17,6 +18,7 @@ pub mod server_state;
 pub mod state;
 pub mod traits;
 
+pub use engine::MqttEngine;
 pub use error::{
     CodecError, CryptoErrorKind, MqttError, ProtocolError, ReasonCode, StorageErrorKind,
 };

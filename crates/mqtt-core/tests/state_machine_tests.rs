@@ -139,3 +139,55 @@ fn test_inflight_queue_and_collision_detection() {
     // Now packet 1 can be pushed again without collision
     assert!(queue.push(1, QoS::AtLeastOnce).is_ok());
 }
+
+#[test]
+fn test_sans_io_engine_qos2_disjoint_ids_and_watchdog() {
+    use mqtt_core::{MqttEngine, Watchdog};
+    use mqtt_packet::{EncodePacket, MqttPacket, MqttVersion, Publish};
+
+    struct TestWdt(u32);
+    impl Watchdog for TestWdt {
+        fn pet(&mut self) {
+            self.0 += 1;
+        }
+    }
+
+    let mut engine: MqttEngine<256, 256, 4> = MqttEngine::new(MqttVersion::V3_1_1, 10);
+    let mut wdt = TestWdt(0);
+
+    // Connect via CONNACK fed 1 byte at a time
+    for &b in &[0x20u8, 0x02, 0x00, 0x00] {
+        engine.rx_spare_mut()[0] = b;
+        engine.rx_commit(1, 100);
+    }
+    assert!(matches!(
+        engine.step_rx().unwrap(),
+        Some(MqttPacket::ConnAck(_))
+    ));
+    assert_eq!(engine.state, ConnState::Connected);
+
+    // Track outbound QoS 1 with packet_id = 1
+    engine.outbound.push(1, QoS::AtLeastOnce).unwrap();
+
+    // Receive inbound QoS 2 PUBLISH also with packet_id = 1
+    let mut pub_buf = [0u8; 64];
+    let mut p = Publish::new("in/qos2", b"hi", QoS::ExactlyOnce);
+    p.packet_id = Some(1);
+    let plen = p.encode(&mut pub_buf, MqttVersion::V3_1_1).unwrap();
+    engine.rx_spare_mut()[..plen].copy_from_slice(&pub_buf[..plen]);
+    engine.rx_commit(plen, 200);
+
+    assert!(matches!(
+        engine.step_rx().unwrap(),
+        Some(MqttPacket::Publish(_))
+    ));
+    // PUBREC queued, and outbound packet_id = 1 is untouched!
+    assert_eq!(engine.tx_pending(), &[0x50, 0x02, 0x00, 0x01]);
+    assert_eq!(engine.outbound.len(), 1);
+    engine.tx_advance(4, 200);
+
+    // Tick at 6000ms (> keep_alive/2 = 5000ms) pets watchdog and queues PINGREQ
+    assert!(engine.tick(6000, &mut wdt).unwrap());
+    assert_eq!(wdt.0, 1);
+    assert_eq!(engine.tx_pending(), &[0xC0, 0x00]);
+}

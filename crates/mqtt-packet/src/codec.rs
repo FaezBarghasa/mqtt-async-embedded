@@ -167,34 +167,48 @@ pub trait DecodePacket<'a>: Sized {
     fn decode(buf: &'a [u8], version: MqttVersion) -> Result<Self, PacketError>;
 }
 
+#[inline]
+fn write_fixed_header(
+    buf: &mut [u8],
+    first_byte: u8,
+    remaining_len: usize,
+) -> Result<usize, PacketError> {
+    let vbi_len = crate::varint::varint_len(remaining_len)?;
+    let total_needed = 1 + vbi_len + remaining_len;
+    if buf.len() < total_needed {
+        return Err(PacketError::BufferTooSmall);
+    }
+    buf[0] = first_byte;
+    write_variable_byte_integer_len(&mut buf[1..], remaining_len)?;
+    Ok(1 + vbi_len)
+}
+
 // --- CONNECT ---
 impl<'a> EncodePacket for Connect<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = 0x10; // 0x10 = CONNECT
-        let mut cursor = 1;
-        let remaining_len_pos = cursor;
-        cursor += 4; // Reserve up to 4 bytes for Variable Byte Integer
-        let content_start = cursor;
+        let mut remaining_len = 6 + 1 + 1 + 2 + 2 + self.client_id.len();
+        if version == MqttVersion::V5 {
+            remaining_len += crate::properties::properties_encoded_len(&self.properties)?;
+        }
+        if let Some(ref will) = self.will {
+            if version == MqttVersion::V5 {
+                remaining_len += crate::properties::properties_encoded_len(&will.properties)?;
+            }
+            remaining_len += 2 + will.topic.len() + 2 + will.payload.len();
+        }
+        if let Some(user) = self.username {
+            remaining_len += 2 + user.len();
+        }
+        if let Some(pass) = self.password {
+            remaining_len += 2 + pass.len();
+        }
+
+        let mut cursor = write_fixed_header(buf, 0x10, remaining_len)?;
 
         // Protocol Name & Level
-        match version {
-            MqttVersion::V3_1_1 | MqttVersion::V3 => {
-                cursor += write_utf8_string(
-                    buf.get_mut(cursor..).ok_or(PacketError::BufferTooSmall)?,
-                    "MQTT",
-                )?;
-                *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = 0x04;
-                cursor += 1;
-            }
-            MqttVersion::V5 => {
-                cursor += write_utf8_string(
-                    buf.get_mut(cursor..).ok_or(PacketError::BufferTooSmall)?,
-                    "MQTT",
-                )?;
-                *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = 0x05;
-                cursor += 1;
-            }
-        }
+        cursor += write_utf8_string(&mut buf[cursor..], "MQTT")?;
+        buf[cursor] = if version == MqttVersion::V5 { 0x05 } else { 0x04 };
+        cursor += 1;
 
         // Connect Flags
         let mut flags = 0u8;
@@ -266,16 +280,7 @@ impl<'a> EncodePacket for Connect<'a> {
             )?;
         }
 
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(cursor)
     }
 }
 
@@ -401,31 +406,22 @@ impl<'a> DecodePacket<'a> for ConnAck<'a> {
 
 impl<'a> EncodePacket for ConnAck<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = 0x20;
-        let mut cursor = 1;
-        let remaining_len_pos = cursor;
-        cursor += 4;
-        let content_start = cursor;
+        let mut remaining_len = 2;
+        if version == MqttVersion::V5 {
+            remaining_len += crate::properties::properties_encoded_len(&self.properties)?;
+        }
+        let mut cursor = write_fixed_header(buf, 0x20, remaining_len)?;
 
-        let flags = if self.session_present { 0x01 } else { 0x00 };
-        *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = flags;
+        buf[cursor] = if self.session_present { 0x01 } else { 0x00 };
         cursor += 1;
-        *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = self.reason_code;
+        buf[cursor] = self.reason_code;
         cursor += 1;
 
         if version == MqttVersion::V5 {
             write_properties(&mut cursor, buf, &self.properties)?;
         }
 
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(cursor)
     }
 }
 
@@ -579,34 +575,24 @@ macro_rules! impl_ack_packet {
     ($type:ident, $first_byte:expr) => {
         impl<'a> EncodePacket for $type<'a> {
             fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-                *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = $first_byte;
-                let mut cursor = 1;
-                let remaining_len_pos = cursor;
-                cursor += 4;
-                let content_start = cursor;
+                let has_v5_tail =
+                    version == MqttVersion::V5 && (!self.properties.is_empty() || self.reason_code != 0);
+                let mut remaining_len = 2;
+                if has_v5_tail {
+                    remaining_len += 1 + crate::properties::properties_encoded_len(&self.properties)?;
+                }
+                let mut cursor = write_fixed_header(buf, $first_byte, remaining_len)?;
 
-                buf.get_mut(cursor..cursor + 2)
-                    .ok_or(PacketError::BufferTooSmall)?
-                    .copy_from_slice(&self.packet_id.to_be_bytes());
+                buf[cursor..cursor + 2].copy_from_slice(&self.packet_id.to_be_bytes());
                 cursor += 2;
 
-                if version == MqttVersion::V5
-                    && (!self.properties.is_empty() || self.reason_code != 0)
-                {
-                    *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = self.reason_code;
+                if has_v5_tail {
+                    buf[cursor] = self.reason_code;
                     cursor += 1;
                     write_properties(&mut cursor, buf, &self.properties)?;
                 }
 
-                let remaining_len = cursor - content_start;
-                let len_bytes = write_variable_byte_integer_len(
-                    buf.get_mut(remaining_len_pos..)
-                        .ok_or(PacketError::BufferTooSmall)?,
-                    remaining_len,
-                )?;
-                let header_len = 1 + len_bytes;
-                buf.copy_within(content_start..cursor, header_len);
-                Ok(header_len + remaining_len)
+                Ok(cursor)
             }
         }
 
@@ -649,15 +635,16 @@ impl_ack_packet!(PubComp, 0x70);
 // --- SUBSCRIBE ---
 impl<'a> EncodePacket for Subscribe<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = 0x82; // 0x82 = SUBSCRIBE
-        let mut cursor = 1;
-        let remaining_len_pos = cursor;
-        cursor += 4;
-        let content_start = cursor;
+        let mut remaining_len = 2;
+        if version == MqttVersion::V5 {
+            remaining_len += crate::properties::properties_encoded_len(&self.properties)?;
+        }
+        for (topic, _) in &self.topics {
+            remaining_len += 2 + topic.len() + 1;
+        }
+        let mut cursor = write_fixed_header(buf, 0x82, remaining_len)?;
 
-        buf.get_mut(cursor..cursor + 2)
-            .ok_or(PacketError::BufferTooSmall)?
-            .copy_from_slice(&self.packet_id.to_be_bytes());
+        buf[cursor..cursor + 2].copy_from_slice(&self.packet_id.to_be_bytes());
         cursor += 2;
 
         if version == MqttVersion::V5 {
@@ -665,23 +652,12 @@ impl<'a> EncodePacket for Subscribe<'a> {
         }
 
         for (topic, qos) in &self.topics {
-            cursor += write_utf8_string(
-                buf.get_mut(cursor..).ok_or(PacketError::BufferTooSmall)?,
-                topic,
-            )?;
-            *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = *qos as u8;
+            cursor += write_utf8_string(&mut buf[cursor..], topic)?;
+            buf[cursor] = *qos as u8;
             cursor += 1;
         }
 
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(cursor)
     }
 }
 
@@ -759,15 +735,13 @@ impl<'a> DecodePacket<'a> for SubAck<'a> {
 
 impl<'a> EncodePacket for SubAck<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = 0x90;
-        let mut cursor = 1;
-        let remaining_len_pos = cursor;
-        cursor += 4;
-        let content_start = cursor;
+        let mut remaining_len = 2 + self.reason_codes.len();
+        if version == MqttVersion::V5 {
+            remaining_len += crate::properties::properties_encoded_len(&self.properties)?;
+        }
+        let mut cursor = write_fixed_header(buf, 0x90, remaining_len)?;
 
-        buf.get_mut(cursor..cursor + 2)
-            .ok_or(PacketError::BufferTooSmall)?
-            .copy_from_slice(&self.packet_id.to_be_bytes());
+        buf[cursor..cursor + 2].copy_from_slice(&self.packet_id.to_be_bytes());
         cursor += 2;
 
         if version == MqttVersion::V5 {
@@ -775,34 +749,27 @@ impl<'a> EncodePacket for SubAck<'a> {
         }
 
         for rc in &self.reason_codes {
-            *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = *rc;
+            buf[cursor] = *rc;
             cursor += 1;
         }
 
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(cursor)
     }
 }
 
 // --- UNSUBSCRIBE ---
 impl<'a> EncodePacket for Unsubscribe<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = 0xA2;
-        let mut cursor = 1;
-        let remaining_len_pos = cursor;
-        cursor += 4;
-        let content_start = cursor;
+        let mut remaining_len = 2;
+        if version == MqttVersion::V5 {
+            remaining_len += crate::properties::properties_encoded_len(&self.properties)?;
+        }
+        for topic in &self.topics {
+            remaining_len += 2 + topic.len();
+        }
+        let mut cursor = write_fixed_header(buf, 0xA2, remaining_len)?;
 
-        buf.get_mut(cursor..cursor + 2)
-            .ok_or(PacketError::BufferTooSmall)?
-            .copy_from_slice(&self.packet_id.to_be_bytes());
+        buf[cursor..cursor + 2].copy_from_slice(&self.packet_id.to_be_bytes());
         cursor += 2;
 
         if version == MqttVersion::V5 {
@@ -810,21 +777,10 @@ impl<'a> EncodePacket for Unsubscribe<'a> {
         }
 
         for topic in &self.topics {
-            cursor += write_utf8_string(
-                buf.get_mut(cursor..).ok_or(PacketError::BufferTooSmall)?,
-                topic,
-            )?;
+            cursor += write_utf8_string(&mut buf[cursor..], topic)?;
         }
 
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(cursor)
     }
 }
 
@@ -898,15 +854,13 @@ impl<'a> DecodePacket<'a> for UnsubAck<'a> {
 
 impl<'a> EncodePacket for UnsubAck<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = 0xB0;
-        let mut cursor = 1;
-        let remaining_len_pos = cursor;
-        cursor += 4;
-        let content_start = cursor;
+        let mut remaining_len = 2 + self.reason_codes.len();
+        if version == MqttVersion::V5 {
+            remaining_len += crate::properties::properties_encoded_len(&self.properties)?;
+        }
+        let mut cursor = write_fixed_header(buf, 0xB0, remaining_len)?;
 
-        buf.get_mut(cursor..cursor + 2)
-            .ok_or(PacketError::BufferTooSmall)?
-            .copy_from_slice(&self.packet_id.to_be_bytes());
+        buf[cursor..cursor + 2].copy_from_slice(&self.packet_id.to_be_bytes());
         cursor += 2;
 
         if version == MqttVersion::V5 {
@@ -914,19 +868,11 @@ impl<'a> EncodePacket for UnsubAck<'a> {
         }
 
         for rc in &self.reason_codes {
-            *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = *rc;
+            buf[cursor] = *rc;
             cursor += 1;
         }
 
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(cursor)
     }
 }
 
@@ -985,27 +931,22 @@ impl<'a> DecodePacket<'a> for Disconnect<'a> {
 
 impl<'a> EncodePacket for Disconnect<'a> {
     fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-        *buf.get_mut(0).ok_or(PacketError::BufferTooSmall)? = 0xE0;
-        let mut cursor = 1;
-        let remaining_len_pos = cursor;
-        cursor += 4;
-        let content_start = cursor;
+        let has_v5_tail =
+            version == MqttVersion::V5 && (!self.properties.is_empty() || self.reason_code != 0);
+        let remaining_len = if has_v5_tail {
+            1 + crate::properties::properties_encoded_len(&self.properties)?
+        } else {
+            0
+        };
+        let mut cursor = write_fixed_header(buf, 0xE0, remaining_len)?;
 
-        if version == MqttVersion::V5 && (!self.properties.is_empty() || self.reason_code != 0) {
-            *buf.get_mut(cursor).ok_or(PacketError::BufferTooSmall)? = self.reason_code;
+        if has_v5_tail {
+            buf[cursor] = self.reason_code;
             cursor += 1;
             write_properties(&mut cursor, buf, &self.properties)?;
         }
 
-        let remaining_len = cursor - content_start;
-        let len_bytes = write_variable_byte_integer_len(
-            buf.get_mut(remaining_len_pos..)
-                .ok_or(PacketError::BufferTooSmall)?,
-            remaining_len,
-        )?;
-        let header_len = 1 + len_bytes;
-        buf.copy_within(content_start..cursor, header_len);
-        Ok(header_len + remaining_len)
+        Ok(cursor)
     }
 }
 

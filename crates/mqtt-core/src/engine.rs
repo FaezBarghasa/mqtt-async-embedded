@@ -1,0 +1,231 @@
+//! # Sans-I/O Non-Blocking MQTT Engine
+//!
+//! Pure synchronous, zero-`.await`, zero-allocation protocol engine that drives
+//! framing, keep-alive, QoS 1/2 state tracking, and watchdog heartbeats.
+
+use crate::error::ProtocolError;
+use crate::framing::RxFrameBuffer;
+use crate::inflight::{InboundQos2, InflightQueue};
+use crate::state::ConnState;
+use crate::traits::Watchdog;
+use mqtt_packet::{
+    EncodePacket, MqttPacket, MqttVersion, PingReq, PubAck, PubComp, PubRec, PubRel, QoS, decode,
+};
+
+/// Pure sans-I/O MQTT protocol engine with bounded RX/TX buffers and disjoint QoS 1/2 tracking.
+pub struct MqttEngine<
+    const RX_CAP: usize = 1024,
+    const TX_CAP: usize = 1024,
+    const MAX_INFLIGHT: usize = 8,
+> {
+    pub state: ConnState,
+    pub version: MqttVersion,
+    pub next_packet_id: u16,
+    pub keep_alive_ms: u32,
+    pub last_tx_ms: u32,
+    pub last_rx_ms: u32,
+    rx_frame: RxFrameBuffer<RX_CAP>,
+    pending_consume: usize,
+    tx_buf: [u8; TX_CAP],
+    tx_len: usize,
+    pub outbound: InflightQueue<MAX_INFLIGHT>,
+    pub inbound_qos2: InboundQos2<MAX_INFLIGHT>,
+}
+
+impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
+    MqttEngine<RX_CAP, TX_CAP, MAX_INFLIGHT>
+{
+    /// Creates a new disconnected sans-I/O MQTT engine.
+    pub const fn new(version: MqttVersion, keep_alive_secs: u16) -> Self {
+        Self {
+            state: ConnState::Disconnected,
+            version,
+            next_packet_id: 1,
+            keep_alive_ms: (keep_alive_secs as u32) * 1000,
+            last_tx_ms: 0,
+            last_rx_ms: 0,
+            rx_frame: RxFrameBuffer::new(),
+            pending_consume: 0,
+            tx_buf: [0u8; TX_CAP],
+            tx_len: 0,
+            outbound: InflightQueue::new(),
+            inbound_qos2: InboundQos2::new(),
+        }
+    }
+
+    /// Allocates the next non-zero 16-bit packet identifier.
+    pub fn next_packet_id(&mut self) -> u16 {
+        let id = self.next_packet_id;
+        self.next_packet_id = self.next_packet_id.wrapping_add(1);
+        if self.next_packet_id == 0 {
+            self.next_packet_id = 1;
+        }
+        id
+    }
+
+    /// Writable slice for incoming transport reads or DMA.
+    #[inline]
+    pub fn rx_spare_mut(&mut self) -> &mut [u8] {
+        if self.pending_consume > 0 {
+            self.rx_frame.consume(self.pending_consume);
+            self.pending_consume = 0;
+        }
+        self.rx_frame.spare_mut()
+    }
+
+    /// Commits `n` bytes read from the transport into the RX frame buffer.
+    #[inline]
+    pub fn rx_commit(&mut self, n: usize, now_ms: u32) {
+        self.rx_frame.commit(n);
+        if n > 0 {
+            self.last_rx_ms = now_ms;
+        }
+    }
+
+    /// Returns true if the RX buffer is full without a complete frame.
+    #[inline]
+    pub fn is_rx_full(&self) -> bool {
+        self.rx_frame.is_full()
+    }
+
+    /// Pending encoded bytes waiting to be written to the transport.
+    #[inline]
+    pub fn tx_pending(&self) -> &[u8] {
+        &self.tx_buf[..self.tx_len]
+    }
+
+    /// Advances the TX buffer after `n` bytes were written to the transport.
+    #[inline]
+    pub fn tx_advance(&mut self, n: usize, now_ms: u32) {
+        let count = n.min(self.tx_len);
+        if count > 0 {
+            if count < self.tx_len {
+                self.tx_buf.copy_within(count..self.tx_len, 0);
+            }
+            self.tx_len -= count;
+            self.last_tx_ms = now_ms;
+        }
+    }
+
+    /// Appends encoded bytes to the TX queue.
+    pub fn queue_tx(&mut self, data: &[u8]) -> Result<(), ProtocolError> {
+        let end = self
+            .tx_len
+            .checked_add(data.len())
+            .ok_or(ProtocolError::MalformedPacket)?;
+        if end > TX_CAP {
+            return Err(ProtocolError::MalformedPacket);
+        }
+        self.tx_buf[self.tx_len..end].copy_from_slice(data);
+        self.tx_len = end;
+        Ok(())
+    }
+
+    fn queue_packet<P: EncodePacket>(&mut self, pkt: &P) -> Result<(), ProtocolError> {
+        let len = pkt
+            .encode(&mut self.tx_buf[self.tx_len..], self.version)
+            .map_err(|_| ProtocolError::MalformedPacket)?;
+        self.tx_len += len;
+        Ok(())
+    }
+
+    /// Periodic timer tick: pets the hardware watchdog and queues `PINGREQ` if keep-alive/2 elapsed.
+    pub fn tick(&mut self, now_ms: u32, watchdog: &mut impl Watchdog) -> Result<bool, ProtocolError> {
+        watchdog.pet();
+        if self.state != ConnState::Connected || self.keep_alive_ms == 0 {
+            return Ok(false);
+        }
+        if now_ms.wrapping_sub(self.last_tx_ms) >= self.keep_alive_ms / 2 {
+            self.queue_packet(&PingReq)?;
+            self.last_tx_ms = now_ms;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Processes the next complete MQTT frame in `rx_frame` (if any),
+    /// updating QoS 1/2 state and queuing any automatic protocol ACKs into `tx_buf`.
+    pub fn step_rx<'a>(&'a mut self) -> Result<Option<MqttPacket<'a>>, ProtocolError> {
+        if self.pending_consume > 0 {
+            self.rx_frame.consume(self.pending_consume);
+            self.pending_consume = 0;
+        }
+
+        let Some(frame_len) = self
+            .rx_frame
+            .next_frame_len()
+            .map_err(|_| ProtocolError::MalformedPacket)?
+        else {
+            return Ok(None);
+        };
+
+        // Handle protocol state & queue outbound ACKs before returning borrowed packet
+        let mut ack_to_send: Option<AckReply> = None;
+        {
+            let slice = &self.rx_frame.as_slice()[..frame_len];
+            let parsed = decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)?;
+            match &parsed {
+                Some(MqttPacket::ConnAck(ack)) => {
+                    if ack.reason_code == 0 {
+                        self.state = ConnState::Connected;
+                        self.outbound.clear();
+                        self.inbound_qos2.clear();
+                    } else {
+                        self.state = ConnState::Disconnected;
+                    }
+                }
+                Some(MqttPacket::Publish(p)) => match (p.qos, p.packet_id) {
+                    (QoS::AtLeastOnce, Some(pid)) => {
+                        ack_to_send = Some(AckReply::PubAck(pid));
+                    }
+                    (QoS::ExactlyOnce, Some(pid)) => {
+                        self.inbound_qos2
+                            .track(pid)
+                            .map_err(|_| ProtocolError::StateMismatch)?;
+                        ack_to_send = Some(AckReply::PubRec(pid));
+                    }
+                    _ => {}
+                },
+                Some(MqttPacket::PubAck(ack)) => {
+                    self.outbound.acknowledge(ack.packet_id);
+                }
+                Some(MqttPacket::PubRec(rec)) => {
+                    if self.outbound.mark_pubrel_sent(rec.packet_id) {
+                        ack_to_send = Some(AckReply::PubRel(rec.packet_id));
+                    }
+                }
+                Some(MqttPacket::PubRel(rel)) => {
+                    if self.inbound_qos2.handle_pubrel(rel.packet_id) {
+                        ack_to_send = Some(AckReply::PubComp(rel.packet_id));
+                    }
+                }
+                Some(MqttPacket::PubComp(comp)) => {
+                    self.outbound.acknowledge(comp.packet_id);
+                }
+                Some(MqttPacket::Disconnect(_)) => {
+                    self.state = ConnState::Disconnected;
+                }
+                _ => {}
+            }
+        }
+
+        match ack_to_send {
+            Some(AckReply::PubAck(pid)) => self.queue_packet(&PubAck::new(pid))?,
+            Some(AckReply::PubRec(pid)) => self.queue_packet(&PubRec::new(pid))?,
+            Some(AckReply::PubRel(pid)) => self.queue_packet(&PubRel::new(pid))?,
+            Some(AckReply::PubComp(pid)) => self.queue_packet(&PubComp::new(pid))?,
+            None => {}
+        }
+
+        self.pending_consume = frame_len;
+        let slice = &self.rx_frame.as_slice()[..frame_len];
+        decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)
+    }
+}
+
+enum AckReply {
+    PubAck(u16),
+    PubRec(u16),
+    PubRel(u16),
+    PubComp(u16),
+}

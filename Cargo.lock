@@ -1050,6 +1050,7 @@ name = "mqtt-embedded"
 version = "1.6.0"
 dependencies = [
  "bytes",
+ "critical-section",
  "defmt",
  "embassy-net",
  "embassy-time",
