@@ -231,3 +231,75 @@ fn test_bipbuffer_wrap_and_straddle_linearization() {
     assert_eq!(rx.next_frame_len().unwrap(), Some(4));
     assert_eq!(rx.as_slice(), &[0x20, 0x02, 0x00, 0x00]);
 }
+
+#[test]
+fn test_v5_session_state_and_retransmit_end_to_end() {
+    use mqtt_core::{InflightStatus, MqttEngine, V5SessionState};
+    use mqtt_packet::{ConnAck, EncodePacket, MqttVersion, RawProperty};
+
+    let mut engine: MqttEngine<256, 256, 4> = MqttEngine::new(MqttVersion::V5, 30);
+
+    // Feed V5 CONNACK with ReceiveMaximum=1, ServerKeepAlive=12, MaximumPacketSize=128
+    let b_rm = 1u16.to_be_bytes();
+    let b_ka = 12u16.to_be_bytes();
+    let b_mps = 128u32.to_be_bytes();
+    let mut ack = ConnAck {
+        session_present: false,
+        reason_code: 0,
+        properties: heapless::Vec::new(),
+    };
+    let _ = ack.properties.push(RawProperty {
+        id: 0x21,
+        data: &b_rm,
+    });
+    let _ = ack.properties.push(RawProperty {
+        id: 0x13,
+        data: &b_ka,
+    });
+    let _ = ack.properties.push(RawProperty {
+        id: 0x27,
+        data: &b_mps,
+    });
+    let len = ack.encode(engine.rx_spare_mut(), MqttVersion::V5).unwrap();
+    engine.rx_commit(len, 100);
+    assert!(engine.step_rx().unwrap().is_some());
+    assert_eq!(engine.keep_alive_ms, 12_000);
+
+    // MaximumPacketSize=128 rejects 200-byte publish
+    assert!(
+        engine
+            .reserve_outbound_publish(QoS::AtLeastOnce, 200, 100)
+            .is_err()
+    );
+
+    // ReceiveMaximum=1 allows 1st QoS 2 publish, blocks 2nd
+    let pid1 = engine
+        .reserve_outbound_publish(QoS::ExactlyOnce, 64, 100)
+        .unwrap()
+        .unwrap();
+    assert!(
+        engine
+            .reserve_outbound_publish(QoS::AtLeastOnce, 64, 100)
+            .is_err()
+    );
+
+    // Advance pid1 to PubRelSent and test poll_retransmit() auto-queuing PUBREL
+    assert!(engine.outbound.mark_pubrel_sent(pid1));
+    let ret = engine.poll_retransmit(6000, 5000, 3).unwrap();
+    assert_eq!(
+        ret,
+        Some((pid1, QoS::ExactlyOnce, InflightStatus::PubRelSent))
+    );
+    assert_eq!(engine.tx_pending(), &[0x62, 0x02, 0x00, 0x01]);
+
+    // TopicAlias LRU registration & resolution
+    let mut v5: V5SessionState<2, 32> = V5SessionState::new();
+    v5.peer_topic_alias_max = 2;
+    v5.register_inbound_alias(1, "a/1").unwrap();
+    v5.register_inbound_alias(2, "a/2").unwrap();
+    v5.register_inbound_alias(3, "a/3").unwrap(); // evicts 1
+    assert_eq!(v5.resolve_inbound_alias(1), None);
+    assert_eq!(v5.resolve_inbound_alias(3), Some("a/3"));
+    assert_eq!(v5.get_or_assign_outbound_alias("out/x"), Some((1, true)));
+    assert_eq!(v5.get_or_assign_outbound_alias("out/x"), Some((1, false)));
+}

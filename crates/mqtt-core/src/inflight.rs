@@ -179,6 +179,12 @@ impl<const N: usize> InboundQos2<N> {
         }
     }
 
+    /// Returns true if `packet_id` is currently tracked as an inbound QoS 2 exchange.
+    #[inline]
+    pub fn contains(&self, packet_id: u16) -> bool {
+        self.packet_ids.contains(&packet_id)
+    }
+
     /// Records an inbound QoS 2 `packet_id` after sending `PUBREC`.
     pub fn track(&mut self, packet_id: u16) -> Result<(), u16> {
         if self.packet_ids.contains(&packet_id) {

@@ -5,12 +5,13 @@
 
 use crate::error::ProtocolError;
 use crate::framing::RxFrameBuffer;
-use crate::inflight::{InboundQos2, InflightQueue};
+use crate::inflight::{InboundQos2, InflightQueue, InflightStatus};
 use crate::state::ConnState;
 use crate::traits::Watchdog;
 use crate::v5_session::V5SessionState;
 use mqtt_packet::{
-    EncodePacket, MqttPacket, MqttVersion, PingReq, PubAck, PubComp, PubRec, PubRel, QoS, decode,
+    EncodePacket, MqttPacket, MqttVersion, PingReq, PubAck, PubComp, PubRec, PubRel, QoS,
+    TypedProperty, decode,
 };
 
 /// Pure sans-I/O MQTT protocol engine with bounded RX/TX buffers and disjoint QoS 1/2 tracking.
@@ -189,6 +190,53 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
         Ok(false)
     }
 
+    /// Validates `encoded_len` against `MaximumPacketSize`, acquires a `ReceiveMaximum`
+    /// slot for QoS 1/2, allocates a `packet_id`, and records it in `outbound`.
+    pub fn reserve_outbound_publish(
+        &mut self,
+        qos: QoS,
+        encoded_len: usize,
+        now_ms: u32,
+    ) -> Result<Option<u16>, ProtocolError> {
+        if self.version == MqttVersion::V5 {
+            self.v5.check_outbound_packet_size(encoded_len)?;
+        }
+        if qos == QoS::AtMostOnce {
+            return Ok(None);
+        }
+        if self.version == MqttVersion::V5 {
+            self.v5.acquire_inflight_slot()?;
+        }
+        let pid = self.next_packet_id();
+        if self.outbound.push_at(pid, qos, now_ms).is_err() {
+            if self.version == MqttVersion::V5 {
+                self.v5.release_inflight_slot();
+            }
+            return Err(ProtocolError::StateMismatch);
+        }
+        Ok(Some(pid))
+    }
+
+    /// Checks for an expired unacknowledged entry; auto-queues `PUBREL` for `PubRelSent`
+    /// and returns `Some((packet_id, qos, status))` so callers can resend `PUBLISH (DUP=1)`.
+    pub fn poll_retransmit(
+        &mut self,
+        now_ms: u32,
+        retry_interval_ms: u32,
+        max_retries: u8,
+    ) -> Result<Option<(u16, QoS, InflightStatus)>, ProtocolError> {
+        let Some((pid, qos, status)) =
+            self.outbound
+                .next_retransmit(now_ms, retry_interval_ms, max_retries)
+        else {
+            return Ok(None);
+        };
+        if status == InflightStatus::PubRelSent {
+            self.queue_packet(&PubRel::new(pid))?;
+        }
+        Ok(Some((pid, qos, status)))
+    }
+
     /// Processes the next complete MQTT frame in a single decode pass and returns
     /// both the decoded packet and the pending outbound TX slice.
     pub fn step_rx_with_tx<'a>(
@@ -230,18 +278,29 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
                     self.state = ConnState::Disconnected;
                 }
             }
-            Some(MqttPacket::Publish(p)) => match (p.qos, p.packet_id) {
-                (QoS::AtLeastOnce, Some(pid)) => {
-                    ack_to_send = Some(AckReply::Ack(pid));
+            Some(MqttPacket::Publish(p)) => {
+                if self.version == MqttVersion::V5 && !p.topic.is_empty() {
+                    for &raw in &p.properties {
+                        if let Some(TypedProperty::TopicAlias(alias)) = TypedProperty::from_raw(raw)
+                            && alias > 0
+                        {
+                            self.v5.register_inbound_alias(alias, p.topic)?;
+                        }
+                    }
                 }
-                (QoS::ExactlyOnce, Some(pid)) => {
-                    self.inbound_qos2
-                        .track(pid)
-                        .map_err(|_| ProtocolError::StateMismatch)?;
-                    ack_to_send = Some(AckReply::Rec(pid));
+                match (p.qos, p.packet_id) {
+                    (QoS::AtLeastOnce, Some(pid)) => {
+                        ack_to_send = Some(AckReply::Ack(pid));
+                    }
+                    (QoS::ExactlyOnce, Some(pid)) => {
+                        self.inbound_qos2
+                            .track(pid)
+                            .map_err(|_| ProtocolError::StateMismatch)?;
+                        ack_to_send = Some(AckReply::Rec(pid));
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Some(MqttPacket::PubAck(ack)) => {
                 if self.outbound.acknowledge(ack.packet_id) {
                     self.v5.release_inflight_slot();

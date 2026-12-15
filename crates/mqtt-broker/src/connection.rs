@@ -253,12 +253,10 @@ where
                 && let Some(sess_arc) = ctx.broker.sessions().get(cid)
             {
                 let mut sess = sess_arc.lock();
-                if sess.inbound_qos2.handle_pubrel(pid) {
-                    // Re-track if it was already present? No, check contains via track:
-                }
-                let _ = sess.inbound_qos2.track(pid);
-                if publish.dup {
+                if sess.inbound_qos2.contains(pid) {
                     should_deliver = false;
+                } else {
+                    let _ = sess.inbound_qos2.track(pid);
                 }
             }
 

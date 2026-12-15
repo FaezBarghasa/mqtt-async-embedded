@@ -111,6 +111,20 @@ impl SessionState {
     /// Flushes offline queued messages to newly connected channel.
     pub fn flush_offline_queue(&mut self) {
         if let Some(ref sender) = self.sender {
+            // Re-deliver any unacknowledged QoS 1/2 inflight messages with DUP=true on reconnect
+            let inflight: std::vec::Vec<OutboundMessage> = self
+                .inflight_outbound
+                .values()
+                .cloned()
+                .map(|mut m| {
+                    m.dup = true;
+                    m
+                })
+                .collect();
+            for msg in inflight {
+                let _ = sender.try_send(msg);
+            }
+
             while let Some(msg) = self.offline_queue.pop_front() {
                 if sender.try_send(msg.clone()).is_err() {
                     self.offline_queue.push_front(msg);
