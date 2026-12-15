@@ -246,10 +246,28 @@ where
 
             let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
-            let payload_bytes = Bytes::copy_from_slice(publish.payload);
-            let _ = ctx
-                .broker
-                .publish(publish.topic, payload_bytes, publish.qos, publish.retain);
+            let mut should_deliver = true;
+            if publish.qos == mqtt_packet::QoS::ExactlyOnce
+                && let Some(pid) = publish.packet_id
+                && let Some(ref cid) = *ctx.client_id
+                && let Some(sess_arc) = ctx.broker.sessions().get(cid)
+            {
+                let mut sess = sess_arc.lock();
+                if sess.inbound_qos2.handle_pubrel(pid) {
+                    // Re-track if it was already present? No, check contains via track:
+                }
+                let _ = sess.inbound_qos2.track(pid);
+                if publish.dup {
+                    should_deliver = false;
+                }
+            }
+
+            if should_deliver {
+                let payload_bytes = Bytes::copy_from_slice(publish.payload);
+                let _ = ctx
+                    .broker
+                    .publish(publish.topic, payload_bytes, publish.qos, publish.retain);
+            }
 
             match action {
                 ServerAction::SendPubAck { packet_id } => {
@@ -285,6 +303,11 @@ where
         }
 
         MqttPacket::PubRel(pubrel) => {
+            if let Some(ref cid) = *ctx.client_id
+                && let Some(sess_arc) = ctx.broker.sessions().get(cid)
+            {
+                sess_arc.lock().inbound_qos2.handle_pubrel(pubrel.packet_id);
+            }
             let event = ServerEvent::PubRelReceived {
                 packet_id: pubrel.packet_id,
             };

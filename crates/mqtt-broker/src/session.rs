@@ -5,6 +5,7 @@
 
 use bytes::Bytes;
 use dashmap::DashMap;
+use mqtt_core::inflight::InboundQos2;
 use mqtt_packet::QoS;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
@@ -30,6 +31,7 @@ pub struct SessionState {
     pub sender: Option<mpsc::Sender<OutboundMessage>>,
     pub offline_queue: VecDeque<OutboundMessage>,
     pub inflight_outbound: HashMap<u16, OutboundMessage>,
+    pub inbound_qos2: InboundQos2<256>,
     pub next_packet_id: u16,
     pub max_offline_queue: usize,
 }
@@ -43,6 +45,7 @@ impl SessionState {
             sender: None,
             offline_queue: VecDeque::new(),
             inflight_outbound: HashMap::new(),
+            inbound_qos2: InboundQos2::new(),
             next_packet_id: 1,
             max_offline_queue,
         }

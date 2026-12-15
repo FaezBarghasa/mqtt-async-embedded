@@ -18,10 +18,11 @@ use crate::options::{ClientOptions, DropStrategy};
 use crate::router::TopicRouter;
 use crate::transport::{BoxedTransport, connect_transport};
 use crate::types::{ClientError, ClientRequest, ConnectionStatus, PublishMessage};
+use mqtt_core::RxFrameBuffer;
 use mqtt_embedded::ProtocolError;
 use mqtt_packet::{
     Connect, Disconnect, EncodePacket, MqttPacket, PingReq, PubAck, PubComp, PubRel, Publish, QoS,
-    RawPacketFrameIter, Subscribe, Unsubscribe, Will, decode,
+    Subscribe, Unsubscribe, Will, decode,
 };
 
 enum IncomingAction {
@@ -60,7 +61,7 @@ pub struct EventLoop {
     inflight_subscribes: HashMap<u16, oneshot::Sender<Result<u16, ClientError>>>,
     inflight_unsubscribes: HashMap<u16, oneshot::Sender<Result<u16, ClientError>>>,
     next_packet_id: u16,
-    rx_buf: Vec<u8>,
+    rx_frame: Box<RxFrameBuffer<65536>>,
     tx_buf: Vec<u8>,
     last_tx: Instant,
     reconnect_attempt: usize,
@@ -87,7 +88,7 @@ impl EventLoop {
             inflight_subscribes: HashMap::new(),
             inflight_unsubscribes: HashMap::new(),
             next_packet_id: 1,
-            rx_buf: std::vec::from_elem(0u8, max_pkt),
+            rx_frame: Box::new(RxFrameBuffer::new()),
             tx_buf: std::vec::from_elem(0u8, max_pkt),
             last_tx: Instant::now(),
             reconnect_attempt: 0,
@@ -219,17 +220,34 @@ impl EventLoop {
         transport.flush().await?;
 
         // Wait for CONNACK with timeout
-        let read_len = time::timeout(Duration::from_secs(10), transport.read(&mut self.rx_buf))
+        self.rx_frame.clear();
+        let frame_len = loop {
+            if let Some(flen) = self
+                .rx_frame
+                .next_frame_len()
+                .map_err(|_| ClientError::Protocol(ProtocolError::InvalidResponse))?
+            {
+                break flen;
+            }
+            if self.rx_frame.is_full() {
+                return Err(ClientError::Protocol(ProtocolError::MalformedPacket));
+            }
+            let read_len = time::timeout(
+                Duration::from_secs(10),
+                transport.read(self.rx_frame.spare_mut()),
+            )
             .await
             .map_err(|_| ClientError::Timeout)??;
+            if read_len == 0 {
+                return Err(ClientError::Protocol(ProtocolError::InvalidResponse));
+            }
+            self.rx_frame.commit(read_len);
+        };
 
-        if read_len == 0 {
-            return Err(ClientError::Protocol(ProtocolError::InvalidResponse));
-        }
-
-        let packet = decode(&self.rx_buf[..read_len], self.options.version)
+        let packet = decode(&self.rx_frame.as_slice()[..frame_len], self.options.version)
             .map_err(|_| ClientError::Protocol(ProtocolError::InvalidResponse))?
             .ok_or(ClientError::Protocol(ProtocolError::InvalidResponse))?;
+        self.rx_frame.consume(frame_len);
 
         if let MqttPacket::ConnAck(connack) = packet {
             if connack.reason_code == 0 {
@@ -316,14 +334,13 @@ impl EventLoop {
         ping_timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
 
         let mut transport = self.transport.take().ok_or(ClientError::NotConnected)?;
-        let mut rx_cursor = 0;
 
         let res: Result<(), ClientError> = async {
             loop {
                 tokio::select! {
                     // 1. Read incoming bytes from the socket
-                    read_res = transport.read(&mut self.rx_buf[rx_cursor..]) => {
-                        if rx_cursor >= self.rx_buf.len() {
+                    read_res = transport.read(self.rx_frame.spare_mut()) => {
+                        if self.rx_frame.is_full() {
                             return Err(ClientError::Protocol(ProtocolError::MalformedPacket));
                         }
                         let n = read_res?;
@@ -333,67 +350,60 @@ impl EventLoop {
                                 "Broker closed connection",
                             )));
                         }
-                        rx_cursor += n;
+                        self.rx_frame.commit(n);
 
                         // Parse all full frames received
                         let mut actions = Vec::new();
-                        let mut consumed = 0;
+                        while let Some(frame_len) = self
+                            .rx_frame
+                            .next_frame_len()
+                            .map_err(|_| ClientError::Protocol(ProtocolError::MalformedPacket))?
                         {
-                            let iter = RawPacketFrameIter::new(&self.rx_buf[..rx_cursor]);
-                            for frame_res in iter {
-                                let frame = frame_res.map_err(|_| {
-                                    ClientError::Protocol(ProtocolError::MalformedPacket)
-                                })?;
-                                consumed += frame.len();
-                                if let Some(packet) = decode(frame, self.options.version)
-                                    .map_err(|_| ClientError::Protocol(ProtocolError::InvalidResponse))?
-                                {
-                                    match packet {
-                                        MqttPacket::Publish(p) => {
-                                            let owned_msg = PublishMessage {
-                                                topic: p.topic.to_string(),
-                                                payload: Bytes::copy_from_slice(p.payload),
-                                                qos: p.qos,
-                                                retain: p.retain,
-                                                dup: p.dup,
-                                                packet_id: p.packet_id,
-                                                user_properties: Vec::new(),
-                                            };
-                                            actions.push(IncomingAction::Publish(owned_msg));
-                                        }
-                                        MqttPacket::PubAck(ack) => {
-                                            actions.push(IncomingAction::PubAck(ack.packet_id));
-                                        }
-                                        MqttPacket::PubRec(rec) => {
-                                            actions.push(IncomingAction::PubRec(rec.packet_id));
-                                        }
-                                        MqttPacket::PubRel(rel) => {
-                                            actions.push(IncomingAction::PubRel(rel.packet_id));
-                                        }
-                                        MqttPacket::PubComp(comp) => {
-                                            actions.push(IncomingAction::PubComp(comp.packet_id));
-                                        }
-                                        MqttPacket::SubAck(suback) => {
-                                            actions.push(IncomingAction::SubAck(suback.packet_id));
-                                        }
-                                        MqttPacket::UnsubAck(unsuback) => {
-                                            actions.push(IncomingAction::UnsubAck(unsuback.packet_id));
-                                        }
-                                        MqttPacket::PingResp => {
-                                            actions.push(IncomingAction::PingResp);
-                                        }
-                                        MqttPacket::Disconnect(_) => {
-                                            actions.push(IncomingAction::Disconnect);
-                                        }
-                                        _ => {}
+                            let frame = &self.rx_frame.as_slice()[..frame_len];
+                            if let Some(packet) = decode(frame, self.options.version)
+                                .map_err(|_| ClientError::Protocol(ProtocolError::InvalidResponse))?
+                            {
+                                match packet {
+                                    MqttPacket::Publish(p) => {
+                                        let owned_msg = PublishMessage {
+                                            topic: p.topic.to_string(),
+                                            payload: Bytes::copy_from_slice(p.payload),
+                                            qos: p.qos,
+                                            retain: p.retain,
+                                            dup: p.dup,
+                                            packet_id: p.packet_id,
+                                            user_properties: Vec::new(),
+                                        };
+                                        actions.push(IncomingAction::Publish(owned_msg));
                                     }
+                                    MqttPacket::PubAck(ack) => {
+                                        actions.push(IncomingAction::PubAck(ack.packet_id));
+                                    }
+                                    MqttPacket::PubRec(rec) => {
+                                        actions.push(IncomingAction::PubRec(rec.packet_id));
+                                    }
+                                    MqttPacket::PubRel(rel) => {
+                                        actions.push(IncomingAction::PubRel(rel.packet_id));
+                                    }
+                                    MqttPacket::PubComp(comp) => {
+                                        actions.push(IncomingAction::PubComp(comp.packet_id));
+                                    }
+                                    MqttPacket::SubAck(suback) => {
+                                        actions.push(IncomingAction::SubAck(suback.packet_id));
+                                    }
+                                    MqttPacket::UnsubAck(unsuback) => {
+                                        actions.push(IncomingAction::UnsubAck(unsuback.packet_id));
+                                    }
+                                    MqttPacket::PingResp => {
+                                        actions.push(IncomingAction::PingResp);
+                                    }
+                                    MqttPacket::Disconnect(_) => {
+                                        actions.push(IncomingAction::Disconnect);
+                                    }
+                                    _ => {}
                                 }
                             }
-                        }
-
-                        if consumed > 0 {
-                            self.rx_buf.copy_within(consumed..rx_cursor, 0);
-                            rx_cursor -= consumed;
+                            self.rx_frame.consume(frame_len);
                         }
 
                         for action in actions {

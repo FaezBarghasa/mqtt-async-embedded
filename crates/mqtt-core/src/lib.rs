@@ -17,6 +17,7 @@ pub mod inflight;
 pub mod server_state;
 pub mod state;
 pub mod traits;
+pub mod v5_session;
 
 pub use engine::MqttEngine;
 pub use error::{
@@ -30,3 +31,4 @@ pub use traits::{
     Clock, NoopWatchdog, Storage, Transport, TransportError, VectoredTransport, Watchdog,
     ZeroCopyTransport,
 };
+pub use v5_session::V5SessionState;

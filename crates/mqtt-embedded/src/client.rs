@@ -808,4 +808,43 @@ impl<'a, Q: MqttQuicTransport, const BUF_SIZE: usize> QuicMqttClient<'a, Q, BUF_
             Ok(None)
         }
     }
+
+    /// Opens a bidirectional QUIC stream and performs an MQTT `CONNECT` -> `CONNACK` handshake,
+    /// returning the authenticated `(SendStream, RecvStream)` pair.
+    pub async fn connect_bi_stream(
+        &mut self,
+    ) -> Result<(Q::SendStream, Q::RecvStream), MqttError<Q::Error>>
+    where
+        Q::Error: TransportError,
+    {
+        use crate::transport::{MqttQuicRecvStream, MqttQuicSendStream};
+
+        let (mut send, mut recv) = self.transport.open_bi_stream().await?;
+        let keep_alive_secs = self.options.keep_alive.as_secs().min(u16::MAX as u64) as u16;
+        let mut connect = Connect::new(
+            self.options.client_id,
+            keep_alive_secs,
+            self.options.clean_session,
+        );
+        connect.username = self.options.username;
+        connect.password = self.options.password;
+        let len = connect
+            .encode(&mut self.rx_buf, self.options.version)
+            .map_err(MqttError::from)?;
+        send.write(&self.rx_buf[..len]).await?;
+
+        let n = recv.read(&mut self.rx_buf).await?;
+        if n == 0 {
+            return Err(MqttError::NotConnected);
+        }
+        match decode(&self.rx_buf[..n], self.options.version)? {
+            Some(MqttPacket::ConnAck(ack)) if ack.reason_code == 0 => Ok((send, recv)),
+            Some(MqttPacket::ConnAck(ack)) => {
+                Err(MqttError::ConnectionRefused(ConnectReasonCode::from(
+                    ack.reason_code,
+                )))
+            }
+            _ => Err(MqttError::Protocol(ProtocolError::InvalidResponse)),
+        }
+    }
 }

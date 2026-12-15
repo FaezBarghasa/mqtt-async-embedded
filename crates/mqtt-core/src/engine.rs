@@ -8,6 +8,7 @@ use crate::framing::RxFrameBuffer;
 use crate::inflight::{InboundQos2, InflightQueue};
 use crate::state::ConnState;
 use crate::traits::Watchdog;
+use crate::v5_session::V5SessionState;
 use mqtt_packet::{
     EncodePacket, MqttPacket, MqttVersion, PingReq, PubAck, PubComp, PubRec, PubRel, QoS, decode,
 };
@@ -31,6 +32,7 @@ pub struct MqttEngine<
     tx_end: usize,
     pub outbound: InflightQueue<MAX_INFLIGHT>,
     pub inbound_qos2: InboundQos2<MAX_INFLIGHT>,
+    pub v5: V5SessionState,
 }
 
 impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
@@ -52,6 +54,7 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             tx_end: 0,
             outbound: InflightQueue::new(),
             inbound_qos2: InboundQos2::new(),
+            v5: V5SessionState::new(),
         }
     }
 
@@ -216,6 +219,13 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
                     self.state = ConnState::Connected;
                     self.outbound.clear();
                     self.inbound_qos2.clear();
+                    self.v5.reset();
+                    if self.version == MqttVersion::V5 {
+                        self.v5.apply_connack_properties(&ack.properties);
+                        if let Some(secs) = self.v5.server_keep_alive {
+                            self.keep_alive_ms = (secs as u32) * 1000;
+                        }
+                    }
                 } else {
                     self.state = ConnState::Disconnected;
                 }
@@ -233,7 +243,9 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
                 _ => {}
             },
             Some(MqttPacket::PubAck(ack)) => {
-                self.outbound.acknowledge(ack.packet_id);
+                if self.outbound.acknowledge(ack.packet_id) {
+                    self.v5.release_inflight_slot();
+                }
             }
             Some(MqttPacket::PubRec(rec)) => {
                 if self.outbound.mark_pubrel_sent(rec.packet_id) {
@@ -246,7 +258,9 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
                 }
             }
             Some(MqttPacket::PubComp(comp)) => {
-                self.outbound.acknowledge(comp.packet_id);
+                if self.outbound.acknowledge(comp.packet_id) {
+                    self.v5.release_inflight_slot();
+                }
             }
             Some(MqttPacket::Disconnect(_)) => {
                 self.state = ConnState::Disconnected;

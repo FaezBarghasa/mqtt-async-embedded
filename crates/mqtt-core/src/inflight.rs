@@ -26,6 +26,7 @@ pub struct InflightEntry {
     pub qos: QoS,
     pub status: InflightStatus,
     pub retries: u8,
+    pub sent_at_ms: u32,
 }
 
 /// Bounded queue for tracking QoS 1 and QoS 2 messages with collision detection.
@@ -72,8 +73,8 @@ impl<const N: usize> InflightQueue<N> {
             .any(|e| e.packet_id == packet_id && e.status != InflightStatus::Acknowledged)
     }
 
-    /// Pushes a new in-flight entry. Returns `Err(packet_id)` if a collision or full queue occurs.
-    pub fn push(&mut self, packet_id: u16, qos: QoS) -> Result<(), u16> {
+    /// Pushes a new in-flight entry with timestamp `now_ms`.
+    pub fn push_at(&mut self, packet_id: u16, qos: QoS, now_ms: u32) -> Result<(), u16> {
         if self.has_collision(packet_id) {
             return Err(packet_id);
         }
@@ -83,8 +84,35 @@ impl<const N: usize> InflightQueue<N> {
                 qos,
                 status: InflightStatus::Sent,
                 retries: 0,
+                sent_at_ms: now_ms,
             })
             .map_err(|_| packet_id)
+    }
+
+    /// Pushes a new in-flight entry. Returns `Err(packet_id)` if a collision or full queue occurs.
+    pub fn push(&mut self, packet_id: u16, qos: QoS) -> Result<(), u16> {
+        self.push_at(packet_id, qos, 0)
+    }
+
+    /// Finds the next unacknowledged entry whose retry interval has elapsed,
+    /// increments its retry counter, and updates `sent_at_ms`.
+    pub fn next_retransmit(
+        &mut self,
+        now_ms: u32,
+        retry_interval_ms: u32,
+        max_retries: u8,
+    ) -> Option<(u16, QoS, InflightStatus)> {
+        for entry in self.entries.iter_mut() {
+            if entry.status != InflightStatus::Acknowledged
+                && entry.retries < max_retries
+                && now_ms.wrapping_sub(entry.sent_at_ms) >= retry_interval_ms
+            {
+                entry.retries += 1;
+                entry.sent_at_ms = now_ms;
+                return Some((entry.packet_id, entry.qos, entry.status));
+            }
+        }
+        None
     }
 
     /// Marks a packet ID as acknowledged (e.g. on PUBACK or PUBCOMP).

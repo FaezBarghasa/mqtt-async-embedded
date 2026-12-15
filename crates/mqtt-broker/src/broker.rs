@@ -11,6 +11,7 @@ use dashmap::DashMap;
 use mqtt_packet::QoS;
 use parking_lot::Mutex;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -29,6 +30,7 @@ pub struct Broker {
     sessions: Arc<SessionRegistry>,
     retained: Arc<DashMap<String, StoredRetainedMessage>>,
     persistence: Option<Arc<dyn PersistenceStore>>,
+    messages_published: AtomicU64,
 }
 
 impl Default for Broker {
@@ -68,7 +70,13 @@ impl Broker {
             sessions,
             retained,
             persistence,
+            messages_published: AtomicU64::new(0),
         }
+    }
+
+    /// Total messages published through this broker (`$SYS/broker/messages/published`).
+    pub fn messages_published(&self) -> u64 {
+        self.messages_published.load(Ordering::Relaxed)
     }
 
     /// Access the topic trie.
@@ -90,6 +98,7 @@ impl Broker {
         retain: bool,
     ) -> Result<usize, BrokerError> {
         TopicTrie::validate_topic_name(topic)?;
+        self.messages_published.fetch_add(1, Ordering::Relaxed);
 
         // Handle retained messages
         if retain {
