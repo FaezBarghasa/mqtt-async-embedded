@@ -49,9 +49,7 @@ impl<T: NonBlockingTransport, const BUF_SIZE: usize> NbFrameReader<T, BUF_SIZE> 
 
     /// Non-blocking poll step: reads available bytes and decodes the next complete MQTT packet if ready.
     /// Returns `Ok(None)` if no complete packet is available yet (`WouldBlock`).
-    pub fn poll_packet<'a>(
-        &'a mut self,
-    ) -> Result<Option<MqttPacket<'a>>, MqttError<T::Error>>
+    pub fn poll_packet<'a>(&'a mut self) -> Result<Option<MqttPacket<'a>>, MqttError<T::Error>>
     where
         T::Error: TransportError,
     {

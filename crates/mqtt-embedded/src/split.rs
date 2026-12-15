@@ -9,11 +9,23 @@ use critical_section::Mutex;
 use embedded_io_async::{Read, Write};
 use mqtt_core::RxFrameBuffer;
 use mqtt_core::inflight::{InboundQos2, InflightQueue};
-use mqtt_packet::{EncodePacket, MqttPacket, MqttVersion, Publish, QoS, decode, encode_publish_header};
+use mqtt_packet::{
+    EncodePacket, MqttPacket, MqttVersion, PubAck, PubComp, PubRec, PubRel, Publish, QoS, decode,
+    encode_publish_header,
+};
 
 use crate::client::MqttEvent;
 use crate::error::{MqttError, ProtocolError};
 use crate::transport::EmbeddedIoError;
+
+/// Pending protocol ACK queued by `MqttSplitReader` for `MqttSplitWriter` to transmit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitAck {
+    Ack(u16),
+    Rec(u16),
+    Rel(u16),
+    Comp(u16),
+}
 
 /// Shared protocol state synchronized without holding locks across `.await`.
 pub struct SplitProtocolState<const MAX_INFLIGHT: usize = 8> {
@@ -21,6 +33,7 @@ pub struct SplitProtocolState<const MAX_INFLIGHT: usize = 8> {
     pub next_packet_id: u16,
     pub outbound: InflightQueue<MAX_INFLIGHT>,
     pub inbound_qos2: InboundQos2<MAX_INFLIGHT>,
+    pub pending_acks: heapless::Vec<SplitAck, MAX_INFLIGHT>,
 }
 
 impl<const MAX_INFLIGHT: usize> SplitProtocolState<MAX_INFLIGHT> {
@@ -30,6 +43,7 @@ impl<const MAX_INFLIGHT: usize> SplitProtocolState<MAX_INFLIGHT> {
             next_packet_id: 1,
             outbound: InflightQueue::new(),
             inbound_qos2: InboundQos2::new(),
+            pending_acks: heapless::Vec::new(),
         }
     }
 
@@ -61,6 +75,40 @@ impl<'s, W: Write, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
         }
     }
 
+    /// Flushes any pending protocol ACKs (`PUBACK`, `PUBREC`, `PUBREL`, `PUBCOMP`)
+    /// queued by `MqttSplitReader`.
+    pub async fn flush_acks(&mut self) -> Result<(), MqttError<EmbeddedIoError<W::Error>>>
+    where
+        W::Error: core::fmt::Debug,
+    {
+        loop {
+            let next = critical_section::with(|cs| {
+                let mut st = self.state.borrow_ref_mut(cs);
+                let version = st.version;
+                if st.pending_acks.is_empty() {
+                    None
+                } else {
+                    Some((st.pending_acks.remove(0), version))
+                }
+            });
+            let Some((ack, version)) = next else {
+                break;
+            };
+            let len = match ack {
+                SplitAck::Ack(pid) => PubAck::new(pid).encode(&mut self.tx_buf, version),
+                SplitAck::Rec(pid) => PubRec::new(pid).encode(&mut self.tx_buf, version),
+                SplitAck::Rel(pid) => PubRel::new(pid).encode(&mut self.tx_buf, version),
+                SplitAck::Comp(pid) => PubComp::new(pid).encode(&mut self.tx_buf, version),
+            }
+            .map_err(MqttError::from)?;
+            self.writer
+                .write_all(&self.tx_buf[..len])
+                .await
+                .map_err(EmbeddedIoError::Io)?;
+        }
+        Ok(())
+    }
+
     /// Publishes a message concurrently with `MqttSplitReader::recv_next()`.
     pub async fn publish(
         &mut self,
@@ -72,6 +120,7 @@ impl<'s, W: Write, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
     where
         W::Error: core::fmt::Debug,
     {
+        self.flush_acks().await?;
         let (version, packet_id) = critical_section::with(|cs| {
             let mut st = self.state.borrow_ref_mut(cs);
             let pid = if qos != QoS::AtMostOnce {
@@ -117,6 +166,7 @@ impl<'s, W: Write, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
     where
         W::Error: core::fmt::Debug,
     {
+        self.flush_acks().await?;
         let (version, packet_id) = critical_section::with(|cs| {
             let mut st = self.state.borrow_ref_mut(cs);
             let pid = if qos != QoS::AtMostOnce {
@@ -220,34 +270,72 @@ impl<'s, R: Read, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
         let parsed = decode(&self.rx_frame.as_slice()[..frame_len], version)?;
 
         let ev = match parsed {
-            Some(MqttPacket::Publish(p)) => Some(MqttEvent::Publish(p)),
+            Some(MqttPacket::Publish(p)) => {
+                match (p.qos, p.packet_id) {
+                    (QoS::AtLeastOnce, Some(pid)) => {
+                        critical_section::with(|cs| {
+                            self.state
+                                .borrow_ref_mut(cs)
+                                .pending_acks
+                                .push(SplitAck::Ack(pid))
+                                .map_err(|_| MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull)
+                        })?;
+                    }
+                    (QoS::ExactlyOnce, Some(pid)) => {
+                        critical_section::with(|cs| {
+                            let mut st = self.state.borrow_ref_mut(cs);
+                            st.inbound_qos2
+                                .track(pid)
+                                .map_err(|_| MqttError::InflightQueueFull)?;
+                            st.pending_acks
+                                .push(SplitAck::Rec(pid))
+                                .map_err(|_| MqttError::InflightQueueFull)?;
+                            Ok::<(), MqttError<EmbeddedIoError<R::Error>>>(())
+                        })?;
+                    }
+                    _ => {}
+                }
+                Some(MqttEvent::Publish(p))
+            }
             Some(MqttPacket::PubAck(ack)) => {
                 critical_section::with(|cs| {
-                    self.state.borrow_ref_mut(cs).outbound.acknowledge(ack.packet_id);
+                    self.state
+                        .borrow_ref_mut(cs)
+                        .outbound
+                        .acknowledge(ack.packet_id);
                 });
                 Some(MqttEvent::PubAck(ack))
             }
             Some(MqttPacket::PubRec(rec)) => {
                 critical_section::with(|cs| {
-                    self.state
-                        .borrow_ref_mut(cs)
-                        .outbound
-                        .mark_pubrel_sent(rec.packet_id);
-                });
+                    let mut st = self.state.borrow_ref_mut(cs);
+                    if st.outbound.mark_pubrel_sent(rec.packet_id) {
+                        st.pending_acks
+                            .push(SplitAck::Rel(rec.packet_id))
+                            .map_err(|_| MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull)?;
+                    }
+                    Ok::<(), MqttError<EmbeddedIoError<R::Error>>>(())
+                })?;
                 Some(MqttEvent::PubRec(rec))
             }
             Some(MqttPacket::PubRel(rel)) => {
                 critical_section::with(|cs| {
-                    self.state
-                        .borrow_ref_mut(cs)
-                        .inbound_qos2
-                        .handle_pubrel(rel.packet_id);
-                });
+                    let mut st = self.state.borrow_ref_mut(cs);
+                    if st.inbound_qos2.handle_pubrel(rel.packet_id) {
+                        st.pending_acks
+                            .push(SplitAck::Comp(rel.packet_id))
+                            .map_err(|_| MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull)?;
+                    }
+                    Ok::<(), MqttError<EmbeddedIoError<R::Error>>>(())
+                })?;
                 Some(MqttEvent::PubRel(rel))
             }
             Some(MqttPacket::PubComp(comp)) => {
                 critical_section::with(|cs| {
-                    self.state.borrow_ref_mut(cs).outbound.acknowledge(comp.packet_id);
+                    self.state
+                        .borrow_ref_mut(cs)
+                        .outbound
+                        .acknowledge(comp.packet_id);
                 });
                 Some(MqttEvent::PubComp(comp))
             }

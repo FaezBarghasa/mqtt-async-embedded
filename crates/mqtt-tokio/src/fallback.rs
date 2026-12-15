@@ -41,7 +41,10 @@ impl SmartTransport {
         options: &ClientOptions,
         original_error: ClientError,
     ) -> Result<BoxedTransport, ClientError> {
-        #[cfg(all(any(feature = "quic", feature = "transport-quic"), any(feature = "tls", feature = "tokio-tls")))]
+        #[cfg(all(
+            any(feature = "quic", feature = "transport-quic"),
+            any(feature = "tls", feature = "tokio-tls")
+        ))]
         if let TransportTarget::Quic {
             ref host,
             port,

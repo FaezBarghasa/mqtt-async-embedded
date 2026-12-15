@@ -130,7 +130,11 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
     }
 
     /// Periodic timer tick: pets the hardware watchdog and queues `PINGREQ` if keep-alive/2 elapsed.
-    pub fn tick(&mut self, now_ms: u32, watchdog: &mut impl Watchdog) -> Result<bool, ProtocolError> {
+    pub fn tick(
+        &mut self,
+        now_ms: u32,
+        watchdog: &mut impl Watchdog,
+    ) -> Result<bool, ProtocolError> {
         watchdog.pet();
         if self.state != ConnState::Connected || self.keep_alive_ms == 0 {
             return Ok(false);
@@ -141,6 +145,21 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Processes the next complete MQTT frame and returns both the decoded packet
+    /// and any newly queued outbound ACK slice without requiring a separate borrow.
+    pub fn step_rx_with_tx<'a>(
+        &'a mut self,
+    ) -> Result<(Option<MqttPacket<'a>>, &'a [u8]), ProtocolError> {
+        let pkt_is_some = self.step_rx()?.is_some();
+        if !pkt_is_some {
+            return Ok((None, &self.tx_buf[..self.tx_len]));
+        }
+        let frame_len = self.pending_consume;
+        let slice = &self.rx_frame.as_slice()[..frame_len];
+        let pkt = decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)?;
+        Ok((pkt, &self.tx_buf[..self.tx_len]))
     }
 
     /// Processes the next complete MQTT frame in `rx_frame` (if any),
@@ -176,13 +195,13 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
                 }
                 Some(MqttPacket::Publish(p)) => match (p.qos, p.packet_id) {
                     (QoS::AtLeastOnce, Some(pid)) => {
-                        ack_to_send = Some(AckReply::PubAck(pid));
+                        ack_to_send = Some(AckReply::Ack(pid));
                     }
                     (QoS::ExactlyOnce, Some(pid)) => {
                         self.inbound_qos2
                             .track(pid)
                             .map_err(|_| ProtocolError::StateMismatch)?;
-                        ack_to_send = Some(AckReply::PubRec(pid));
+                        ack_to_send = Some(AckReply::Rec(pid));
                     }
                     _ => {}
                 },
@@ -191,12 +210,12 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
                 }
                 Some(MqttPacket::PubRec(rec)) => {
                     if self.outbound.mark_pubrel_sent(rec.packet_id) {
-                        ack_to_send = Some(AckReply::PubRel(rec.packet_id));
+                        ack_to_send = Some(AckReply::Rel(rec.packet_id));
                     }
                 }
                 Some(MqttPacket::PubRel(rel)) => {
                     if self.inbound_qos2.handle_pubrel(rel.packet_id) {
-                        ack_to_send = Some(AckReply::PubComp(rel.packet_id));
+                        ack_to_send = Some(AckReply::Comp(rel.packet_id));
                     }
                 }
                 Some(MqttPacket::PubComp(comp)) => {
@@ -210,10 +229,10 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
         }
 
         match ack_to_send {
-            Some(AckReply::PubAck(pid)) => self.queue_packet(&PubAck::new(pid))?,
-            Some(AckReply::PubRec(pid)) => self.queue_packet(&PubRec::new(pid))?,
-            Some(AckReply::PubRel(pid)) => self.queue_packet(&PubRel::new(pid))?,
-            Some(AckReply::PubComp(pid)) => self.queue_packet(&PubComp::new(pid))?,
+            Some(AckReply::Ack(pid)) => self.queue_packet(&PubAck::new(pid))?,
+            Some(AckReply::Rec(pid)) => self.queue_packet(&PubRec::new(pid))?,
+            Some(AckReply::Rel(pid)) => self.queue_packet(&PubRel::new(pid))?,
+            Some(AckReply::Comp(pid)) => self.queue_packet(&PubComp::new(pid))?,
             None => {}
         }
 
@@ -224,8 +243,8 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
 }
 
 enum AckReply {
-    PubAck(u16),
-    PubRec(u16),
-    PubRel(u16),
-    PubComp(u16),
+    Ack(u16),
+    Rec(u16),
+    Rel(u16),
+    Comp(u16),
 }

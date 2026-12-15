@@ -207,7 +207,11 @@ impl<'a> EncodePacket for Connect<'a> {
 
         // Protocol Name & Level
         cursor += write_utf8_string(&mut buf[cursor..], "MQTT")?;
-        buf[cursor] = if version == MqttVersion::V5 { 0x05 } else { 0x04 };
+        buf[cursor] = if version == MqttVersion::V5 {
+            0x05
+        } else {
+            0x04
+        };
         cursor += 1;
 
         // Connect Flags
@@ -575,11 +579,12 @@ macro_rules! impl_ack_packet {
     ($type:ident, $first_byte:expr) => {
         impl<'a> EncodePacket for $type<'a> {
             fn encode(&self, buf: &mut [u8], version: MqttVersion) -> Result<usize, PacketError> {
-                let has_v5_tail =
-                    version == MqttVersion::V5 && (!self.properties.is_empty() || self.reason_code != 0);
+                let has_v5_tail = version == MqttVersion::V5
+                    && (!self.properties.is_empty() || self.reason_code != 0);
                 let mut remaining_len = 2;
                 if has_v5_tail {
-                    remaining_len += 1 + crate::properties::properties_encoded_len(&self.properties)?;
+                    remaining_len +=
+                        1 + crate::properties::properties_encoded_len(&self.properties)?;
                 }
                 let mut cursor = write_fixed_header(buf, $first_byte, remaining_len)?;
 

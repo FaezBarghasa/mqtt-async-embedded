@@ -86,17 +86,21 @@ async fn mqtt_task(socket: MyEspWifiSocket) {
         .with_keep_alive(Duration::from_secs(30));
 
     let transport = EmbeddedIoTransport::new(socket);
-    // Bounded inflight queue = 4, Static Packet Buffer = 1024 bytes
-    let mut client: MqttClient<_, 4, 1024> = MqttClient::new(transport, options);
+    // MAX_TOPICS = 8, Static Packet Buffer = 1024 bytes, Bounded inflight queue = 4
+    let mut client: MqttClient<_, 8, 1024, 4> = MqttClient::new(transport, options);
 
-    client.connect().await.expect("MQTT connection failed");
+    if client.connect().await.is_err() {
+        return;
+    }
 
     // Publish telemetry with zero heap allocations
-    client.publish("sensors/temperature", b"24.5", QoS::AtLeastOnce).await.unwrap();
+    let _ = client
+        .publish("sensors/temperature", b"24.5", QoS::AtLeastOnce)
+        .await;
 
     // Event loop poll
     loop {
-        if let Some(event) = client.poll().await.unwrap() {
+        if let Ok(Some(event)) = client.poll().await {
             match event {
                 MqttEvent::Publish(pub_msg) => {
                     // Process message

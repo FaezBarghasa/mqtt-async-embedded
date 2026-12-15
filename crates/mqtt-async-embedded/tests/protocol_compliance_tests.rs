@@ -10,6 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
+use mqtt_async_embedded::packet::{
+    self, EncodePacket, MqttPacket, PubAck, PubComp, PubRec, SubAck, decode,
+};
 use mqtt_async_embedded::transport::{MqttTransport, TransportError};
 use mqtt_async_embedded::{MqttClient, MqttOptions, MqttVersion, PublishMessage, QoS};
 
@@ -71,9 +74,20 @@ impl MockMqttBroker {
                         let v5 = flag_clone.load(Ordering::SeqCst);
                         tokio::spawn(async move {
                             let mut buf = [0u8; 1024];
-                            // 1. Read CONNECT packet
+                            // 1. Read and decode CONNECT packet
+                            let ver = if v5 {
+                                MqttVersion::V5
+                            } else {
+                                MqttVersion::V3_1_1
+                            };
                             let n = socket.read(&mut buf).await.unwrap_or(0);
-                            if n == 0 { return; }
+                            if n == 0 {
+                                return;
+                            }
+                            assert!(matches!(
+                                decode(&buf[..n], ver).unwrap(),
+                                Some(MqttPacket::Connect(c)) if !c.client_id.is_empty()
+                            ));
 
                             // 2. Respond with CONNACK (0x20, remaining len 2 or 3)
                             if v5 {
@@ -86,45 +100,59 @@ impl MockMqttBroker {
                                 let _ = socket.write_all(&connack).await;
                             }
 
-                            // 3. Process loop for PUBLISH / SUBSCRIBE / PINGREQ
+                            // 3. Process loop using real mqtt_packet::decode()
                             loop {
                                 let n = socket.read(&mut buf).await.unwrap_or(0);
-                                if n == 0 { break; }
-                                let packet_type = buf[0] >> 4;
-
-                                match packet_type {
-                                    3 => {
-                                        // PUBLISH: if QoS 1, reply with PUBACK
-                                        let qos = (buf[0] >> 1) & 0x03;
-                                        if qos == 1 {
-                                            // Extract packet ID from variable header after topic string
-                                            let topic_len = ((buf[2] as usize) << 8) | (buf[3] as usize);
-                                            let pid_offset = 4 + topic_len;
-                                            if n >= pid_offset + 2 {
-                                                let pid_msb = buf[pid_offset];
-                                                let pid_lsb = buf[pid_offset + 1];
-                                                let puback = [0x40, 0x02, pid_msb, pid_lsb];
-                                                let _ = socket.write_all(&puback).await;
+                                if n == 0 {
+                                    break;
+                                }
+                                for frame in packet::RawPacketFrameIter::new(&buf[..n]).flatten() {
+                                    if let Ok(Some(pkt)) = decode(frame, ver) {
+                                        let mut out = [0u8; 256];
+                                        match pkt {
+                                            MqttPacket::Publish(p) => {
+                                                if p.qos == QoS::AtLeastOnce
+                                                    && let Some(pid) = p.packet_id
+                                                {
+                                                    let len = PubAck::new(pid)
+                                                        .encode(&mut out, ver)
+                                                        .unwrap();
+                                                    let _ = socket.write_all(&out[..len]).await;
+                                                } else if p.qos == QoS::ExactlyOnce
+                                                    && let Some(pid) = p.packet_id
+                                                {
+                                                    let len = PubRec::new(pid)
+                                                        .encode(&mut out, ver)
+                                                        .unwrap();
+                                                    let _ = socket.write_all(&out[..len]).await;
+                                                }
                                             }
+                                            MqttPacket::PubRel(rel) => {
+                                                let len = PubComp::new(rel.packet_id)
+                                                    .encode(&mut out, ver)
+                                                    .unwrap();
+                                                let _ = socket.write_all(&out[..len]).await;
+                                            }
+                                            MqttPacket::Subscribe(sub) => {
+                                                let mut reason_codes = heapless::Vec::new();
+                                                let _ = reason_codes.push(0x00);
+                                                let ack = SubAck {
+                                                    packet_id: sub.packet_id,
+                                                    reason_codes,
+                                                    properties: heapless::Vec::new(),
+                                                };
+                                                let len = ack.encode(&mut out, ver).unwrap();
+                                                let _ = socket.write_all(&out[..len]).await;
+                                            }
+                                            MqttPacket::PingReq => {
+                                                let _ = socket.write_all(&[0xD0, 0x00]).await;
+                                            }
+                                            MqttPacket::Disconnect(_) => {
+                                                return;
+                                            }
+                                            _ => {}
                                         }
                                     }
-                                    8 => {
-                                        // SUBSCRIBE: reply with SUBACK
-                                        let pid_msb = buf[2];
-                                        let pid_lsb = buf[3];
-                                        let suback = [0x90, 0x03, pid_msb, pid_lsb, 0x00]; // QoS 0 granted
-                                        let _ = socket.write_all(&suback).await;
-                                    }
-                                    12 => {
-                                        // PINGREQ: reply with PINGRESP
-                                        let pingresp = [0xD0, 0x00];
-                                        let _ = socket.write_all(&pingresp).await;
-                                    }
-                                    14 => {
-                                        // DISCONNECT
-                                        break;
-                                    }
-                                    _ => {}
                                 }
                             }
                         });
@@ -166,17 +194,39 @@ async fn test_protocol_compliance_v3_1_1_full_handshake_and_pubsub() {
         .await
         .unwrap();
 
-    // Publish QoS 1
+    // Publish QoS 1 and verify PUBACK via poll()
     client
         .publish("telemetry/v311/alert", b"alert-qos1", QoS::AtLeastOnce)
         .await
         .unwrap();
+    assert!(matches!(
+        client.poll().await.unwrap(),
+        Some(mqtt_async_embedded::MqttEvent::PubAck(_))
+    ));
 
-    // Subscribe
-    client
+    // Subscribe and verify SUBACK via poll()
+    let sub_pid = client
         .subscribe(&[("telemetry/v311/#", QoS::AtMostOnce)])
         .await
         .unwrap();
+    match client.poll().await.unwrap() {
+        Some(mqtt_async_embedded::MqttEvent::SubAck(ack)) => assert_eq!(ack.packet_id, sub_pid),
+        other => panic!("Expected SubAck, got {:?}", other),
+    }
+
+    // Publish QoS 2 and verify full PUBREC -> PUBREL -> PUBCOMP handshake
+    client
+        .publish("telemetry/v311/qos2", b"exact-qos2", QoS::ExactlyOnce)
+        .await
+        .unwrap();
+    assert!(matches!(
+        client.poll().await.unwrap(),
+        Some(mqtt_async_embedded::MqttEvent::PubRec(_))
+    ));
+    assert!(matches!(
+        client.poll().await.unwrap(),
+        Some(mqtt_async_embedded::MqttEvent::PubComp(_))
+    ));
 
     // Disconnect
     client.disconnect().await.unwrap();
@@ -205,6 +255,20 @@ async fn test_protocol_compliance_v5_full_handshake_and_burst_publish() {
     ];
     let sent = client.publish_batch(&messages).await.unwrap();
     assert_eq!(sent, 3);
+
+    // Publish QoS 2 and verify full PUBREC -> PUBREL -> PUBCOMP handshake
+    client
+        .publish("telemetry/v311/qos2", b"exact-qos2", QoS::ExactlyOnce)
+        .await
+        .unwrap();
+    assert!(matches!(
+        client.poll().await.unwrap(),
+        Some(mqtt_async_embedded::MqttEvent::PubRec(_))
+    ));
+    assert!(matches!(
+        client.poll().await.unwrap(),
+        Some(mqtt_async_embedded::MqttEvent::PubComp(_))
+    ));
 
     // Disconnect
     client.disconnect().await.unwrap();

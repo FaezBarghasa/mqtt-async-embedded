@@ -88,10 +88,14 @@ async fn test_1_byte_fragmented_connect_and_poll() {
     let plen = p.encode(&mut pub_buf, MqttVersion::V3_1_1).unwrap();
     transport.feed(&pub_buf[..plen]);
 
-    let opts = MqttOptions::new("frag-1", "127.0.0.1", 1883).with_keep_alive(Duration::from_secs(60));
+    let opts =
+        MqttOptions::new("frag-1", "127.0.0.1", 1883).with_keep_alive(Duration::from_secs(60));
     let mut client: MqttClient<_, 8, 256, 4> = MqttClient::new(transport, opts);
 
-    client.connect().await.expect("1-byte fragmented CONNACK must succeed");
+    client
+        .connect()
+        .await
+        .expect("1-byte fragmented CONNACK must succeed");
 
     for _ in 0..32 {
         match client.poll().await.unwrap() {
@@ -121,7 +125,8 @@ async fn test_coalesced_burst_respects_max_events_without_dropping() {
         transport.feed(&tmp[..len]);
     }
 
-    let opts = MqttOptions::new("burst-1", "127.0.0.1", 1883).with_keep_alive(Duration::from_secs(60));
+    let opts =
+        MqttOptions::new("burst-1", "127.0.0.1", 1883).with_keep_alive(Duration::from_secs(60));
     let mut client: MqttClient<_, 8, 512, 8> = MqttClient::new(transport.clone(), opts);
     client.connect().await.unwrap();
     let _ = transport.drain_tx();
@@ -173,7 +178,8 @@ async fn test_vectored_publish_wire_compatibility() {
 #[test]
 fn test_nb_frame_reader_would_block_and_reassembly() {
     let transport = FragmentedTransport::new(1);
-    let mut reader: NbFrameReader<_, 128> = NbFrameReader::new(transport.clone(), MqttVersion::V3_1_1);
+    let mut reader: NbFrameReader<_, 128> =
+        NbFrameReader::new(transport.clone(), MqttVersion::V3_1_1);
 
     // Empty -> WouldBlock -> Ok(None)
     assert!(reader.poll_packet().unwrap().is_none());

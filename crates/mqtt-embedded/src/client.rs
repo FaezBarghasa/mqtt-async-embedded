@@ -8,8 +8,8 @@ use mqtt_core::RxFrameBuffer;
 use mqtt_core::inflight::{InboundQos2, InflightQueue};
 use mqtt_packet::{
     Connect, Disconnect, EncodePacket, MqttPacket, MqttVersion, PingReq, Property, PubAck, PubComp,
-    PubRec, PubRel, Publish, QoS, SubAck, Subscribe, UnsubAck, Unsubscribe,
-    Will, decode, encode_publish_header,
+    PubRec, PubRel, Publish, QoS, SubAck, Subscribe, UnsubAck, Unsubscribe, Will, decode,
+    encode_publish_header,
 };
 
 use crate::error::{ConnectReasonCode, MqttError, ProtocolError};
@@ -207,9 +207,10 @@ where
         T::Error: TransportError,
     {
         self.state = ConnectionState::Connecting;
+        let keep_alive_secs = self.options.keep_alive.as_secs().min(u16::MAX as u64) as u16;
         let mut connect_packet = Connect::new(
             self.options.client_id,
-            self.options.keep_alive.as_secs() as u16,
+            keep_alive_secs,
             self.options.clean_session,
         );
         connect_packet.username = self.options.username;
@@ -528,7 +529,9 @@ where
 
         // Send PINGREQ if keepalive interval elapsed
         let now = Instant::now();
-        if now.duration_since(self.last_tx_time) >= self.options.keep_alive / 2 {
+        if self.options.keep_alive > Duration::from_secs(0)
+            && now.duration_since(self.last_tx_time) >= self.options.keep_alive / 2
+        {
             let ping = PingReq;
             let len = ping
                 .encode(&mut self.tx_buffer, self.options.version)
@@ -544,6 +547,12 @@ where
             }
             let n = self.transport.recv(self.rx_frame.spare_mut()).await?;
             if n == 0 {
+                if self.options.keep_alive > Duration::from_secs(0)
+                    && now.duration_since(self.last_rx_time) > self.options.keep_alive * 2
+                {
+                    self.state = ConnectionState::Disconnected;
+                    return Err(MqttError::Timeout);
+                }
                 return Ok(None);
             }
             self.rx_frame.commit(n);
@@ -676,6 +685,12 @@ where
             }
             let n = self.transport.recv(self.rx_frame.spare_mut()).await?;
             if n == 0 {
+                if self.options.keep_alive > Duration::from_secs(0)
+                    && now.duration_since(self.last_rx_time) > self.options.keep_alive * 2
+                {
+                    self.state = ConnectionState::Disconnected;
+                    return Err(MqttError::Timeout);
+                }
                 return Ok(Vec::new());
             }
             self.rx_frame.commit(n);

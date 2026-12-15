@@ -22,7 +22,7 @@ pub use client::{
 pub use error::{ConnectReasonCode, ErrorPlaceHolder, MqttError, ProtocolError, QuicErrorKind};
 pub use mqtt_core::inflight::{self, InboundQos2, InflightEntry, InflightQueue, InflightStatus};
 pub use nb_client::{NbFrameReader, NonBlockingTransport};
-pub use split::{MqttSplitReader, MqttSplitWriter, SplitProtocolState};
+pub use split::{MqttSplitReader, MqttSplitWriter, SplitAck, SplitProtocolState};
 pub use stream_writer::MqttStreamWriter;
 pub use transport::{
     EmbeddedIoError, EmbeddedIoSplitTransport, EmbeddedIoTransport, MqttQuicRecvStream,
