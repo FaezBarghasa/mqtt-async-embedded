@@ -3,7 +3,6 @@
 //! Handles arbitrary TCP/UART fragmentation (down to 1-byte reads) and
 //! multi-packet coalesced bursts without heap allocation or data loss.
 
-use crate::error::ProtocolError;
 use mqtt_packet::{FixedHeader, PacketError};
 
 /// Fixed-capacity receive buffer for incremental MQTT packet framing.
@@ -74,9 +73,9 @@ impl<const CAP: usize> RxFrameBuffer<CAP> {
     ///
     /// - `Ok(Some(frame_len))`: a complete frame of `frame_len` bytes is ready at `&as_slice()[..frame_len]`.
     /// - `Ok(None)`: incomplete frame; caller should read more bytes.
-    /// - `Err(ProtocolError::BufferTooSmall)`: frame exceeds `CAP` and can never fit.
-    /// - `Err(ProtocolError::MalformedPacket)`: invalid fixed header or varint.
-    pub fn next_frame_len(&self) -> Result<Option<usize>, ProtocolError> {
+    /// - `Err(PacketError::BufferTooSmall)`: frame exceeds `CAP` and can never fit.
+    /// - `Err(PacketError)`: invalid fixed header or varint.
+    pub fn next_frame_len(&self) -> Result<Option<usize>, PacketError> {
         if self.len == 0 {
             return Ok(None);
         }
@@ -85,9 +84,9 @@ impl<const CAP: usize> RxFrameBuffer<CAP> {
             Ok((hdr, hdr_len)) => {
                 let total_len = hdr_len
                     .checked_add(hdr.remaining_length)
-                    .ok_or(ProtocolError::MalformedPacket)?;
+                    .ok_or(PacketError::PayloadTooLarge)?;
                 if total_len > CAP {
-                    return Err(ProtocolError::BufferTooSmall);
+                    return Err(PacketError::BufferTooSmall);
                 }
                 if self.len < total_len {
                     Ok(None)
@@ -96,7 +95,7 @@ impl<const CAP: usize> RxFrameBuffer<CAP> {
                 }
             }
             Err(PacketError::IncompletePacket) => Ok(None),
-            Err(e) => Err(ProtocolError::from(e)),
+            Err(e) => Err(e),
         }
     }
 
