@@ -105,17 +105,24 @@ pub fn write_variable_byte_integer_len(
 
 /// Reads a UTF-8 encoded string (prefixed with a 2-byte big-endian length) from the buffer.
 pub fn read_utf8_string<'a>(cursor: &mut usize, buf: &'a [u8]) -> Result<&'a str, PacketError> {
-    if *cursor + 2 > buf.len() {
+    let len_end = cursor.checked_add(2).ok_or(PacketError::PayloadTooLarge)?;
+    if len_end > buf.len() {
         return Err(PacketError::IncompletePacket);
     }
     let len = u16::from_be_bytes([buf[*cursor], buf[*cursor + 1]]) as usize;
-    *cursor += 2;
-    if *cursor + len > buf.len() {
+    *cursor = len_end;
+    let str_end = cursor
+        .checked_add(len)
+        .ok_or(PacketError::PayloadTooLarge)?;
+    if str_end > buf.len() {
         return Err(PacketError::IncompletePacket);
     }
-    let s = core::str::from_utf8(&buf[*cursor..*cursor + len])
-        .map_err(|_| PacketError::InvalidUtf8String)?;
-    *cursor += len;
+    let s =
+        core::str::from_utf8(&buf[*cursor..str_end]).map_err(|_| PacketError::InvalidUtf8String)?;
+    if s.contains('\0') {
+        return Err(PacketError::InvalidUtf8String);
+    }
+    *cursor = str_end;
     Ok(s)
 }
 

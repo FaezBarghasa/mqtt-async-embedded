@@ -335,6 +335,8 @@ impl EventLoop {
         let ping_interval = self.options.keep_alive;
         let mut ping_timer = time::interval(ping_interval);
         ping_timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        let mut retransmit_timer = time::interval(Duration::from_secs(5));
+        retransmit_timer.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
 
         let mut transport = self.transport.take().ok_or(ClientError::NotConnected)?;
 
@@ -495,6 +497,29 @@ impl EventLoop {
                     _ = ping_timer.tick() => {
                         if self.last_tx.elapsed() >= ping_interval {
                             self.send_ping(&mut transport).await?;
+                        }
+                    }
+
+                    // 4. Periodic DUP=1 retransmission for unacknowledged QoS 1/2 inflight
+                    _ = retransmit_timer.tick() => {
+                        if !self.inflight_publishes.is_empty() {
+                            let to_retry: Vec<(u16, PublishMessage)> = self
+                                .inflight_publishes
+                                .iter()
+                                .map(|(pid, (msg, _))| (*pid, msg.clone()))
+                                .collect();
+                            for (pid, msg) in to_retry {
+                                let mut pub_packet = Publish::new(&msg.topic, &msg.payload, msg.qos);
+                                pub_packet.packet_id = Some(pid);
+                                pub_packet.retain = msg.retain;
+                                pub_packet.dup = true;
+                                if let Ok(len) = pub_packet.encode(&mut self.tx_buf, self.options.version) {
+                                    transport.write_all(&self.tx_buf[..len]).await?;
+                                    self.metrics.inc_packets_sent();
+                                }
+                            }
+                            transport.flush().await?;
+                            self.last_tx = Instant::now();
                         }
                     }
                 }
@@ -714,6 +739,8 @@ impl EventLoop {
                             .map_err(|_| ClientError::Protocol(ProtocolError::MalformedPacket))?;
                         cursor += len;
                         sent_count += 1;
+                    } else {
+                        return Err(ClientError::Protocol(ProtocolError::MalformedPacket));
                     }
                 }
             }

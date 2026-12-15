@@ -4,7 +4,7 @@
 //! individual MQTT client transport stream.
 
 use crate::broker::Broker;
-use crate::session::OutboundMessage;
+use crate::session::{OutboundMessage, StoredWill};
 use bytes::{Bytes, BytesMut};
 use heapless::Vec as HeaplessVec;
 use mqtt_core::server_state::{ServerAction, ServerConnState, ServerEvent, server_transition};
@@ -17,7 +17,7 @@ use mqtt_packet::packet_types::{
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 const READ_BUFFER_SIZE: usize = 65536;
@@ -32,6 +32,9 @@ struct ConnectionContext<'a> {
     keep_alive_dur: &'a mut Duration,
     outbound_tx: &'a mpsc::Sender<OutboundMessage>,
     encode_buf: &'a mut [u8],
+    conn_gen: &'a mut u64,
+    shutdown_rx: &'a mut Option<oneshot::Receiver<()>>,
+    graceful_disconnect: &'a mut bool,
 }
 
 /// Runs the connection actor for a connected client stream.
@@ -48,6 +51,9 @@ where
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<OutboundMessage>(OUTBOUND_QUEUE_SIZE);
     let mut read_buf = BytesMut::with_capacity(READ_BUFFER_SIZE);
     let mut encode_buf = [0u8; READ_BUFFER_SIZE];
+    let mut conn_gen: u64 = 0;
+    let mut shutdown_rx: Option<oneshot::Receiver<()>> = None;
+    let mut graceful_disconnect = false;
 
     let mut last_activity = Instant::now();
 
@@ -57,6 +63,17 @@ where
 
         tokio::select! {
             biased;
+
+            // 0. Abort if a newer connection took over this client_id
+            _ = async {
+                if let Some(rx) = shutdown_rx.as_mut() {
+                    let _ = rx.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                break;
+            }
 
             // 1. Send queued outbound messages to client
             Some(msg) = outbound_rx.recv() => {
@@ -112,24 +129,23 @@ where
                                             keep_alive_dur: &mut keep_alive_dur,
                                             outbound_tx: &outbound_tx,
                                             encode_buf: &mut encode_buf,
+                                            conn_gen: &mut conn_gen,
+                                            shutdown_rx: &mut shutdown_rx,
+                                            graceful_disconnect: &mut graceful_disconnect,
                                         };
                                         if let Err(true) = process_incoming_packet(
                                             packet,
                                             &mut stream,
                                             &mut ctx,
                                         ).await {
-                                            if let Some(ref cid) = client_id {
-                                                broker.disconnect_client(cid, clean_session);
-                                            }
+                                            cleanup_connection(&broker, client_id.as_deref(), clean_session, conn_gen, graceful_disconnect);
                                             return;
                                         }
                                     }
                                 }
                                 Some(Err(_)) => {
                                     // Malformed frame: close connection
-                                    if let Some(ref cid) = client_id {
-                                        broker.disconnect_client(cid, clean_session);
-                                    }
+                                    cleanup_connection(&broker, client_id.as_deref(), clean_session, conn_gen, graceful_disconnect);
                                     return;
                                 }
                                 None => {
@@ -158,9 +174,42 @@ where
         }
     }
 
-    if let Some(ref cid) = client_id {
-        broker.disconnect_client(cid, clean_session);
+    cleanup_connection(
+        &broker,
+        client_id.as_deref(),
+        clean_session,
+        conn_gen,
+        graceful_disconnect,
+    );
+}
+
+fn cleanup_connection(
+    broker: &Arc<Broker>,
+    client_id: Option<&str>,
+    clean_session: bool,
+    conn_gen: u64,
+    graceful: bool,
+) {
+    let Some(cid) = client_id else {
+        return;
+    };
+    let mut will_to_publish: Option<StoredWill> = None;
+    if let Some(sess_arc) = broker.sessions().get(cid) {
+        let mut sess = sess_arc.lock();
+        if sess.conn_gen != conn_gen {
+            // A newer connection took over this client_id; do NOT touch session or fire LWT.
+            return;
+        }
+        if !graceful {
+            will_to_publish = sess.will.take();
+        } else {
+            sess.will = None;
+        }
     }
+    if let Some(will) = will_to_publish {
+        let _ = broker.publish(&will.topic, will.payload, will.qos, will.retain);
+    }
+    broker.disconnect_client(cid, clean_session);
 }
 
 async fn process_incoming_packet<S>(
@@ -202,15 +251,49 @@ where
 
             let action = server_transition(ctx.conn_state, event).map_err(|_| true)?;
 
+            if !ctx
+                .broker
+                .auth()
+                .authenticate(&cid, connect.username, connect.password)
+            {
+                let connack = ConnAck {
+                    session_present: false,
+                    reason_code: 0x05, // Not authorized
+                    properties: HeaplessVec::new(),
+                };
+                if let Ok(len) = connack.encode(ctx.encode_buf, *ctx.version) {
+                    let _ = stream.write_all(&ctx.encode_buf[..len]).await;
+                    let _ = stream.flush().await;
+                }
+                return Err(true);
+            }
+
             if let ServerAction::SendConnAck {
                 session_present,
                 reason_code,
             } = action
             {
-                let (_, is_present) = ctx
+                let (sess_arc, is_present) = ctx
                     .broker
                     .sessions()
                     .get_or_create(&cid, connect.clean_session);
+                {
+                    let mut sess = sess_arc.lock();
+                    sess.conn_gen = sess.conn_gen.wrapping_add(1);
+                    *ctx.conn_gen = sess.conn_gen;
+                    if let Some(old_tx) = sess.shutdown_tx.take() {
+                        let _ = old_tx.send(());
+                    }
+                    let (tx, rx) = oneshot::channel();
+                    sess.shutdown_tx = Some(tx);
+                    *ctx.shutdown_rx = Some(rx);
+                    sess.will = connect.will.map(|w| StoredWill {
+                        topic: w.topic.to_string(),
+                        payload: Bytes::copy_from_slice(w.payload),
+                        qos: w.qos,
+                        retain: w.retain,
+                    });
+                }
                 let _ = ctx
                     .broker
                     .sessions()
@@ -433,6 +516,7 @@ where
         }
 
         MqttPacket::Disconnect(_) => {
+            *ctx.graceful_disconnect = true;
             let event = ServerEvent::DisconnectReceived;
             let _ = server_transition(ctx.conn_state, event);
             return Err(true); // Terminate connection loop gracefully

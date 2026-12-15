@@ -4,8 +4,8 @@
 
 use embassy_time::{Duration, Instant};
 use heapless::Vec;
-use mqtt_core::RxFrameBuffer;
 use mqtt_core::inflight::{InboundQos2, InflightQueue};
+use mqtt_core::{RxFrameBuffer, V5SessionState};
 use mqtt_packet::{
     Connect, Disconnect, EncodePacket, MqttPacket, MqttVersion, PingReq, Property, PubAck, PubComp,
     PubRec, PubRel, Publish, QoS, SubAck, Subscribe, UnsubAck, Unsubscribe, Will, decode,
@@ -153,6 +153,7 @@ pub struct MqttClient<
     pending_consume: usize,
     inflight: InflightQueue<MAX_INFLIGHT>,
     inbound_qos2: InboundQos2<MAX_INFLIGHT>,
+    pub v5: V5SessionState,
 }
 
 impl<'a, T, const MAX_TOPICS: usize, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
@@ -173,6 +174,7 @@ where
             pending_consume: 0,
             inflight: InflightQueue::new(),
             inbound_qos2: InboundQos2::new(),
+            v5: V5SessionState::new(),
         }
     }
 
@@ -251,6 +253,10 @@ where
                     self.state = ConnectionState::Connected;
                     self.inflight.clear();
                     self.inbound_qos2.clear();
+                    self.v5.reset();
+                    if self.options.version == MqttVersion::V5 {
+                        self.v5.apply_connack_properties(&connack.properties);
+                    }
                     Ok(())
                 } else {
                     self.state = ConnectionState::Disconnected;
@@ -295,7 +301,17 @@ where
             .encode(&mut self.tx_buffer, self.options.version)
             .map_err(MqttError::from)?;
 
+        if self.options.version == MqttVersion::V5 {
+            self.v5
+                .check_outbound_packet_size(len)
+                .map_err(|_| MqttError::Protocol(ProtocolError::MalformedPacket))?;
+        }
         if let Some(pid) = packet_id {
+            if self.options.version == MqttVersion::V5 {
+                self.v5
+                    .acquire_inflight_slot()
+                    .map_err(|_| MqttError::InflightQueueFull)?;
+            }
             self.inflight
                 .push(pid, qos)
                 .map_err(|_| MqttError::InflightQueueFull)?;
@@ -833,16 +849,29 @@ impl<'a, Q: MqttQuicTransport, const BUF_SIZE: usize> QuicMqttClient<'a, Q, BUF_
             .map_err(MqttError::from)?;
         send.write(&self.rx_buf[..len]).await?;
 
-        let n = recv.read(&mut self.rx_buf).await?;
-        if n == 0 {
-            return Err(MqttError::NotConnected);
-        }
-        match decode(&self.rx_buf[..n], self.options.version)? {
-            Some(MqttPacket::ConnAck(ack)) if ack.reason_code == 0 => Ok((send, recv)),
+        let mut rx_frame: RxFrameBuffer<BUF_SIZE> = RxFrameBuffer::new();
+        let frame_len = loop {
+            if let Some(flen) = rx_frame.next_frame_len()? {
+                break flen;
+            }
+            if rx_frame.is_full() {
+                return Err(MqttError::BufferTooSmall);
+            }
+            let n = recv.read(rx_frame.spare_mut()).await?;
+            if n == 0 {
+                return Err(MqttError::NotConnected);
+            }
+            rx_frame.commit(n);
+        };
+        let res = match decode(&rx_frame.as_slice()[..frame_len], self.options.version)? {
+            Some(MqttPacket::ConnAck(ack)) if ack.reason_code == 0 => Ok(()),
             Some(MqttPacket::ConnAck(ack)) => Err(MqttError::ConnectionRefused(
                 ConnectReasonCode::from(ack.reason_code),
             )),
             _ => Err(MqttError::Protocol(ProtocolError::InvalidResponse)),
-        }
+        };
+        res?;
+        rx_frame.consume(frame_len);
+        Ok((send, recv))
     }
 }

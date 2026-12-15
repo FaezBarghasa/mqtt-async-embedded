@@ -52,6 +52,10 @@ where
         match Pin::new(&mut this.ws).poll_next(cx) {
             Poll::Ready(Some(Ok(msg))) => match msg {
                 Message::Binary(bin) => {
+                    if bin.is_empty() {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
                     let to_read = usize::min(buf.remaining(), bin.len());
                     buf.put_slice(&bin[..to_read]);
                     if to_read < bin.len() {
@@ -120,6 +124,13 @@ where
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if !self.write_buf.is_empty() {
+            match self.as_mut().poll_flush(cx) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
         Pin::new(&mut self.as_mut().get_mut().ws)
             .poll_close(cx)
             .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e))

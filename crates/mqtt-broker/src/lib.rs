@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auth;
 pub mod broker;
 pub mod connection;
 pub mod persistence;
@@ -12,6 +13,7 @@ pub mod session;
 pub mod transport;
 pub mod trie;
 
+pub use auth::{AllowAllAuth, BrokerAuth};
 pub use broker::{Broker, BrokerError};
 pub use connection::handle_connection;
 pub use persistence::{PersistenceError, PersistenceStore, StoredRetainedMessage, StoredSession};

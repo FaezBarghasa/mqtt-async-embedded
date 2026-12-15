@@ -10,7 +10,16 @@ use mqtt_packet::QoS;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+
+/// Stored Last Will and Testament message for a client session.
+#[derive(Debug, Clone)]
+pub struct StoredWill {
+    pub topic: String,
+    pub payload: Bytes,
+    pub qos: QoS,
+    pub retain: bool,
+}
 
 /// Outbound message queued for transmission to a client.
 #[derive(Debug, Clone)]
@@ -34,6 +43,9 @@ pub struct SessionState {
     pub inbound_qos2: InboundQos2<256>,
     pub next_packet_id: u16,
     pub max_offline_queue: usize,
+    pub will: Option<StoredWill>,
+    pub conn_gen: u64,
+    pub shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
 impl SessionState {
@@ -48,6 +60,9 @@ impl SessionState {
             inbound_qos2: InboundQos2::new(),
             next_packet_id: 1,
             max_offline_queue,
+            will: None,
+            conn_gen: 0,
+            shutdown_tx: None,
         }
     }
 

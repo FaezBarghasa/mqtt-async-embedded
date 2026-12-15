@@ -3,6 +3,7 @@
 //! Orchestrates the TopicTrie, SessionRegistry, and PersistenceStore to route
 //! MQTT messages across connected clients.
 
+use crate::auth::{AllowAllAuth, BrokerAuth};
 use crate::persistence::{PersistenceStore, StoredRetainedMessage, StoredSession};
 use crate::session::{OutboundMessage, SessionRegistry, SessionState};
 use crate::trie::{TopicTrie, TrieError};
@@ -30,6 +31,7 @@ pub struct Broker {
     sessions: Arc<SessionRegistry>,
     retained: Arc<DashMap<String, StoredRetainedMessage>>,
     persistence: Option<Arc<dyn PersistenceStore>>,
+    auth: Arc<dyn BrokerAuth>,
     messages_published: AtomicU64,
 }
 
@@ -42,6 +44,14 @@ impl Default for Broker {
 impl Broker {
     /// Creates a new `Broker`, optionally backed by a persistence engine.
     pub fn new(persistence: Option<Arc<dyn PersistenceStore>>) -> Self {
+        Self::with_auth(persistence, Arc::new(AllowAllAuth))
+    }
+
+    /// Creates a new `Broker` with a custom `BrokerAuth` policy.
+    pub fn with_auth(
+        persistence: Option<Arc<dyn PersistenceStore>>,
+        auth: Arc<dyn BrokerAuth>,
+    ) -> Self {
         let trie = Arc::new(TopicTrie::new());
         let sessions = Arc::new(SessionRegistry::default());
         let retained = Arc::new(DashMap::new());
@@ -70,8 +80,35 @@ impl Broker {
             sessions,
             retained,
             persistence,
+            auth,
             messages_published: AtomicU64::new(0),
         }
+    }
+
+    /// Access the configured authentication/ACL policy.
+    pub fn auth(&self) -> &Arc<dyn BrokerAuth> {
+        &self.auth
+    }
+
+    /// Spawns a periodic `$SYS` telemetry publisher (`$SYS/broker/messages/published`).
+    pub fn spawn_sys_publisher(
+        self: &Arc<Self>,
+        interval: std::time::Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let broker = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            loop {
+                ticker.tick().await;
+                let count = broker.messages_published().to_string();
+                let _ = broker.publish(
+                    "$SYS/broker/messages/published",
+                    Bytes::from(count),
+                    QoS::AtMostOnce,
+                    true,
+                );
+            }
+        })
     }
 
     /// Total messages published through this broker (`$SYS/broker/messages/published`).
