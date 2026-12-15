@@ -264,9 +264,9 @@ where
 
             if should_deliver {
                 let payload_bytes = Bytes::copy_from_slice(publish.payload);
-                let _ = ctx
-                    .broker
-                    .publish(publish.topic, payload_bytes, publish.qos, publish.retain);
+                let _ =
+                    ctx.broker
+                        .publish(publish.topic, payload_bytes, publish.qos, publish.retain);
             }
 
             match action {

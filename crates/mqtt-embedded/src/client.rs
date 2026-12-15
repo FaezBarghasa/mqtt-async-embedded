@@ -839,11 +839,9 @@ impl<'a, Q: MqttQuicTransport, const BUF_SIZE: usize> QuicMqttClient<'a, Q, BUF_
         }
         match decode(&self.rx_buf[..n], self.options.version)? {
             Some(MqttPacket::ConnAck(ack)) if ack.reason_code == 0 => Ok((send, recv)),
-            Some(MqttPacket::ConnAck(ack)) => {
-                Err(MqttError::ConnectionRefused(ConnectReasonCode::from(
-                    ack.reason_code,
-                )))
-            }
+            Some(MqttPacket::ConnAck(ack)) => Err(MqttError::ConnectionRefused(
+                ConnectReasonCode::from(ack.reason_code),
+            )),
             _ => Err(MqttError::Protocol(ProtocolError::InvalidResponse)),
         }
     }
