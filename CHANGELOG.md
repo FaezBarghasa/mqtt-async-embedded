@@ -3,6 +3,22 @@
 All notable changes to this project are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Sans-I/O `MqttEngine` & `RxFrameBuffer` BipBuffer (`crates/mqtt-core`)**:
+  - Added $O(1)$ zero-`memmove` BipBuffer (`RxFrameBuffer`), disjoint `InboundQos2` tracker (`contains()`), `Watchdog` trait, `V5SessionState` (`ReceiveMaximum`, `ServerKeepAlive`, `MaximumPacketSize`, `TopicAlias` LRU), and `poll_retransmit()`.
+- **Non-Blocking & Split Embassy Drivers (`crates/mqtt-embedded`)**:
+  - Added `NbFrameReader` / `NonBlockingTransport` for RTIC v2 and bare-metal superloops, `MqttSplitReader` / `MqttSplitWriter` for concurrent Embassy tasks, `publish_vectored` zero-payload-copy DMA TX, and `QuicMqttClient::connect_bi_stream()` with `RxFrameBuffer` framing.
+- **Broker Hardening (`crates/mqtt-broker`)**:
+  - Added `BrokerAuth` / `AllowAllAuth` ACL hooks, Last Will and Testament (`StoredWill`) delivery on ungraceful disconnect, generation-tagged (`conn_gen`) Client-ID takeover, QoS 2 inbound deduplication, reconnect `DUP=1` inflight redelivery, and `spawn_sys_publisher()` (`$SYS/broker/messages/published`).
+- **QEMU Cortex-M3 Bare-Metal HIL (`examples/qemu-cortex-m3`)**:
+  - Added `#![no_std]` + `#![no_main]` `thumbv7m-none-eabi` semihosting verification binary.
+
+### Fixed
+- **Zero-`memmove` `mqtt-packet` Codec**: Eliminated all `copy_within` shifts in `EncodePacket`, added `varint_len()`, `encode_publish_header()`, `checked_add` overflow guards, and `\0` (U+0000) UTF-8 rejection.
+- **Stream Framing & Safety**: Fixed `MqttClient` fragmented/coalesced TCP reads, `MqttStreamWriter` drop-safety, `WsStreamAdapter` empty-Binary-frame false EOF and `poll_shutdown` flush, `mqtt-tokio` `webpki_roots` QUIC verification + TLS-only fallback + `DUP=1` timer retry.
+
 ## [1.7.0] - 2026-09-15
 
 ### Added

@@ -53,13 +53,13 @@ mqtt-async-embedded (Facade / Umbrella Crate)
 | **Embedded Async Runtime** | ✅ **Embassy Native** | ❌ (Tokio only) | ❌ Non-async poll | ❌ Non-async |
 | **MQTT v5 & v3.1.1** | ✅ Both | ✅ Both | ⚠️ v5 Only | ✅ Both |
 | **QoS 0, 1, and 2** | ✅ Full State Machine | ✅ Full | ⚠️ QoS 0 & 1 only | ✅ Full |
-| **Zero-Copy DMA Streaming** | ✅ `begin_stream_publish` | ❌ | ❌ | ❌ |
+| **Zero-Copy DMA Streaming** | ✅ `publish_vectored` & `begin_stream_publish` | ❌ | ❌ | ❌ |
 | **Multi-Packet Batching** | ✅ `publish_batch` / `poll_batch` | ❌ | ❌ | ❌ |
-| **MQTT over QUIC (HTTP/3)** | ✅ QUIC + Smart TCP Fallback | ❌ | ❌ | ❌ |
+| **MQTT over QUIC** | ✅ `quinn` Streams/Datagrams + TLS Fallback | ❌ | ❌ | ❌ |
 | **Redox OS Compatibility** | ✅ Verified (`x86_64-unknown-redox`) | ⚠️ Unverified | ⚠️ Unverified | ❌ |
 | **Web Bridges (Axum/Actix)** | ✅ Native MJPEG & SSE | ❌ | ❌ | ❌ |
 | **Slint UI Direct Binding** | ✅ Auto UI Binders | ❌ | ❌ | ❌ |
-| **Fuzz & Proptest Suite** | ✅ Built-in (`libfuzzer-sys`) | ⚠️ Partial | ⚠️ Partial | ⚠️ External |
+| **Verification Suite** | ✅ Miri + `proptest` + `libfuzzer` + QEMU Cortex-M3 HIL | ⚠️ Partial | ⚠️ Partial | ⚠️ External |
 
 ---
 
