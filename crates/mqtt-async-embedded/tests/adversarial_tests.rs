@@ -3,7 +3,7 @@
 
 use embassy_time::Duration;
 use mqtt_async_embedded::client::{MqttClient, MqttEvent, MqttOptions, MqttVersion};
-use mqtt_async_embedded::packet::{self, EncodePacket, MqttPacket, Publish, QoS, decode};
+use mqtt_async_embedded::packet::{EncodePacket, MqttPacket, Publish, QoS, decode};
 use mqtt_async_embedded::transport::{MqttTransport, TransportError};
 use mqtt_embedded::{NbFrameReader, NonBlockingTransport};
 use std::collections::VecDeque;

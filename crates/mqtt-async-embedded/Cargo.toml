@@ -29,7 +29,6 @@ heapless = "0.9"
 defmt = { version = "1.0", optional = true }
 embassy-time = "0.5"
 embassy-net = { version = "0.9.1", optional = true }
-nom = { version = "8", optional = true }
 futures-util = { version = "0.3.31", default-features = false, features = [
     "alloc",
     "sink",
@@ -38,9 +37,6 @@ tracing = { version = "0.1", default-features = false, optional = true }
 
 # Dependencies for std / host / examples / QUIC / Tokio client
 log = { version = "0.4", optional = true }
-env_logger = { version = "0.11", optional = true }
-embassy-executor = { version = "0.10.0", optional = true }
-static_cell = { version = "2.1", optional = true }
 embassy-sync = { version = "0.8.0", optional = true }
 tokio = { version = "1.47", features = ["full"], optional = true }
 bytes = { version = "1.10", optional = true }
@@ -70,9 +66,6 @@ std = [
     "mqtt-packet/std",
     "dep:tokio",
     "dep:log",
-    "dep:env_logger",
-    "dep:embassy-executor",
-    "dep:static_cell",
     "dep:embassy-sync",
     "embassy-time/std",
 ]
@@ -108,8 +101,6 @@ defmt = [
     "mqtt-embedded/defmt",
     "heapless/defmt",
 ]
-
-nom = ["dep:nom", "mqtt-packet/nom"]
 transport-smoltcp = [
     "mqtt-embedded/transport-smoltcp",
     "dep:embassy-net",

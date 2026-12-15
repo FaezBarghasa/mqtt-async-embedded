@@ -74,6 +74,7 @@ impl CryptoBackend for SoftwareCryptoBackend {
             16 => {
                 let key_ga = GenericArray::from_slice(key);
                 let mut cipher = Aes128CbcEnc::new(key_ga, iv_ga);
+                #[allow(clippy::chunks_exact_to_as_chunks)]
                 for chunk in data.chunks_exact_mut(16) {
                     let block = GenericArray::from_mut_slice(chunk);
                     cipher.encrypt_block_mut(block);
@@ -83,6 +84,7 @@ impl CryptoBackend for SoftwareCryptoBackend {
             32 => {
                 let key_ga = GenericArray::from_slice(key);
                 let mut cipher = Aes256CbcEnc::new(key_ga, iv_ga);
+                #[allow(clippy::chunks_exact_to_as_chunks)]
                 for chunk in data.chunks_exact_mut(16) {
                     let block = GenericArray::from_mut_slice(chunk);
                     cipher.encrypt_block_mut(block);
@@ -113,6 +115,7 @@ impl CryptoBackend for SoftwareCryptoBackend {
             16 => {
                 let key_ga = GenericArray::from_slice(key);
                 let mut cipher = Aes128CbcDec::new(key_ga, iv_ga);
+                #[allow(clippy::chunks_exact_to_as_chunks)]
                 for chunk in data.chunks_exact_mut(16) {
                     let block = GenericArray::from_mut_slice(chunk);
                     cipher.decrypt_block_mut(block);
@@ -122,6 +125,7 @@ impl CryptoBackend for SoftwareCryptoBackend {
             32 => {
                 let key_ga = GenericArray::from_slice(key);
                 let mut cipher = Aes256CbcDec::new(key_ga, iv_ga);
+                #[allow(clippy::chunks_exact_to_as_chunks)]
                 for chunk in data.chunks_exact_mut(16) {
                     let block = GenericArray::from_mut_slice(chunk);
                     cipher.decrypt_block_mut(block);
