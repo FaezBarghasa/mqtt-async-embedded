@@ -121,12 +121,21 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
         Ok(())
     }
 
-    fn queue_packet<P: EncodePacket>(&mut self, pkt: &P) -> Result<(), ProtocolError> {
+    fn queue_packet_into<P: EncodePacket>(
+        tx_buf: &mut [u8; TX_CAP],
+        tx_len: &mut usize,
+        version: MqttVersion,
+        pkt: &P,
+    ) -> Result<(), ProtocolError> {
         let len = pkt
-            .encode(&mut self.tx_buf[self.tx_len..], self.version)
+            .encode(&mut tx_buf[*tx_len..], version)
             .map_err(|_| ProtocolError::MalformedPacket)?;
-        self.tx_len += len;
+        *tx_len += len;
         Ok(())
+    }
+
+    fn queue_packet<P: EncodePacket>(&mut self, pkt: &P) -> Result<(), ProtocolError> {
+        Self::queue_packet_into(&mut self.tx_buf, &mut self.tx_len, self.version, pkt)
     }
 
     /// Periodic timer tick: pets the hardware watchdog and queues `PINGREQ` if keep-alive/2 elapsed.
@@ -147,24 +156,11 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
         Ok(false)
     }
 
-    /// Processes the next complete MQTT frame and returns both the decoded packet
-    /// and any newly queued outbound ACK slice without requiring a separate borrow.
+    /// Processes the next complete MQTT frame in a single decode pass and returns
+    /// both the decoded packet and the pending outbound TX slice.
     pub fn step_rx_with_tx<'a>(
         &'a mut self,
     ) -> Result<(Option<MqttPacket<'a>>, &'a [u8]), ProtocolError> {
-        let pkt_is_some = self.step_rx()?.is_some();
-        if !pkt_is_some {
-            return Ok((None, &self.tx_buf[..self.tx_len]));
-        }
-        let frame_len = self.pending_consume;
-        let slice = &self.rx_frame.as_slice()[..frame_len];
-        let pkt = decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)?;
-        Ok((pkt, &self.tx_buf[..self.tx_len]))
-    }
-
-    /// Processes the next complete MQTT frame in `rx_frame` (if any),
-    /// updating QoS 1/2 state and queuing any automatic protocol ACKs into `tx_buf`.
-    pub fn step_rx<'a>(&'a mut self) -> Result<Option<MqttPacket<'a>>, ProtocolError> {
         if self.pending_consume > 0 {
             self.rx_frame.consume(self.pending_consume);
             self.pending_consume = 0;
@@ -175,70 +171,101 @@ impl<const RX_CAP: usize, const TX_CAP: usize, const MAX_INFLIGHT: usize>
             .next_frame_len()
             .map_err(|_| ProtocolError::MalformedPacket)?
         else {
-            return Ok(None);
+            return Ok((None, &self.tx_buf[..self.tx_len]));
         };
-
-        // Handle protocol state & queue outbound ACKs before returning borrowed packet
-        let mut ack_to_send: Option<AckReply> = None;
-        {
-            let slice = &self.rx_frame.as_slice()[..frame_len];
-            let parsed = decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)?;
-            match &parsed {
-                Some(MqttPacket::ConnAck(ack)) => {
-                    if ack.reason_code == 0 {
-                        self.state = ConnState::Connected;
-                        self.outbound.clear();
-                        self.inbound_qos2.clear();
-                    } else {
-                        self.state = ConnState::Disconnected;
-                    }
-                }
-                Some(MqttPacket::Publish(p)) => match (p.qos, p.packet_id) {
-                    (QoS::AtLeastOnce, Some(pid)) => {
-                        ack_to_send = Some(AckReply::Ack(pid));
-                    }
-                    (QoS::ExactlyOnce, Some(pid)) => {
-                        self.inbound_qos2
-                            .track(pid)
-                            .map_err(|_| ProtocolError::StateMismatch)?;
-                        ack_to_send = Some(AckReply::Rec(pid));
-                    }
-                    _ => {}
-                },
-                Some(MqttPacket::PubAck(ack)) => {
-                    self.outbound.acknowledge(ack.packet_id);
-                }
-                Some(MqttPacket::PubRec(rec)) => {
-                    if self.outbound.mark_pubrel_sent(rec.packet_id) {
-                        ack_to_send = Some(AckReply::Rel(rec.packet_id));
-                    }
-                }
-                Some(MqttPacket::PubRel(rel)) => {
-                    if self.inbound_qos2.handle_pubrel(rel.packet_id) {
-                        ack_to_send = Some(AckReply::Comp(rel.packet_id));
-                    }
-                }
-                Some(MqttPacket::PubComp(comp)) => {
-                    self.outbound.acknowledge(comp.packet_id);
-                }
-                Some(MqttPacket::Disconnect(_)) => {
-                    self.state = ConnState::Disconnected;
-                }
-                _ => {}
-            }
-        }
-
-        match ack_to_send {
-            Some(AckReply::Ack(pid)) => self.queue_packet(&PubAck::new(pid))?,
-            Some(AckReply::Rec(pid)) => self.queue_packet(&PubRec::new(pid))?,
-            Some(AckReply::Rel(pid)) => self.queue_packet(&PubRel::new(pid))?,
-            Some(AckReply::Comp(pid)) => self.queue_packet(&PubComp::new(pid))?,
-            None => {}
-        }
 
         self.pending_consume = frame_len;
         let slice = &self.rx_frame.as_slice()[..frame_len];
-        decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)
+        let parsed = decode(slice, self.version).map_err(|_| ProtocolError::MalformedPacket)?;
+
+        let mut ack_to_send: Option<AckReply> = None;
+        match &parsed {
+            Some(MqttPacket::ConnAck(ack)) => {
+                if ack.reason_code == 0 {
+                    self.state = ConnState::Connected;
+                    self.outbound.clear();
+                    self.inbound_qos2.clear();
+                } else {
+                    self.state = ConnState::Disconnected;
+                }
+            }
+            Some(MqttPacket::Publish(p)) => match (p.qos, p.packet_id) {
+                (QoS::AtLeastOnce, Some(pid)) => {
+                    ack_to_send = Some(AckReply::Ack(pid));
+                }
+                (QoS::ExactlyOnce, Some(pid)) => {
+                    self.inbound_qos2
+                        .track(pid)
+                        .map_err(|_| ProtocolError::StateMismatch)?;
+                    ack_to_send = Some(AckReply::Rec(pid));
+                }
+                _ => {}
+            },
+            Some(MqttPacket::PubAck(ack)) => {
+                self.outbound.acknowledge(ack.packet_id);
+            }
+            Some(MqttPacket::PubRec(rec)) => {
+                if self.outbound.mark_pubrel_sent(rec.packet_id) {
+                    ack_to_send = Some(AckReply::Rel(rec.packet_id));
+                }
+            }
+            Some(MqttPacket::PubRel(rel)) => {
+                if self.inbound_qos2.handle_pubrel(rel.packet_id) {
+                    ack_to_send = Some(AckReply::Comp(rel.packet_id));
+                }
+            }
+            Some(MqttPacket::PubComp(comp)) => {
+                self.outbound.acknowledge(comp.packet_id);
+            }
+            Some(MqttPacket::Disconnect(_)) => {
+                self.state = ConnState::Disconnected;
+            }
+            _ => {}
+        }
+
+        match ack_to_send {
+            Some(AckReply::Ack(pid)) => {
+                Self::queue_packet_into(
+                    &mut self.tx_buf,
+                    &mut self.tx_len,
+                    self.version,
+                    &PubAck::new(pid),
+                )?;
+            }
+            Some(AckReply::Rec(pid)) => {
+                Self::queue_packet_into(
+                    &mut self.tx_buf,
+                    &mut self.tx_len,
+                    self.version,
+                    &PubRec::new(pid),
+                )?;
+            }
+            Some(AckReply::Rel(pid)) => {
+                Self::queue_packet_into(
+                    &mut self.tx_buf,
+                    &mut self.tx_len,
+                    self.version,
+                    &PubRel::new(pid),
+                )?;
+            }
+            Some(AckReply::Comp(pid)) => {
+                Self::queue_packet_into(
+                    &mut self.tx_buf,
+                    &mut self.tx_len,
+                    self.version,
+                    &PubComp::new(pid),
+                )?;
+            }
+            None => {}
+        }
+
+        Ok((parsed, &self.tx_buf[..self.tx_len]))
+    }
+
+    /// Processes the next complete MQTT frame in `rx_frame` (if any),
+    /// updating QoS 1/2 state and queuing any automatic protocol ACKs into `tx_buf`.
+    pub fn step_rx<'a>(&'a mut self) -> Result<Option<MqttPacket<'a>>, ProtocolError> {
+        self.step_rx_with_tx().map(|(pkt, _)| pkt)
     }
 }
 

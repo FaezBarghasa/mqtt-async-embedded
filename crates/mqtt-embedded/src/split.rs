@@ -27,6 +27,17 @@ pub enum SplitAck {
     Comp(u16),
 }
 
+/// Convenience alias for the shared critical-section-protected split protocol state.
+pub type SplitState<const MAX_INFLIGHT: usize = 8> =
+    Mutex<RefCell<SplitProtocolState<MAX_INFLIGHT>>>;
+
+/// Creates a new `SplitState` without requiring callers to depend on `critical-section` directly.
+pub const fn new_split_state<const MAX_INFLIGHT: usize>(
+    version: MqttVersion,
+) -> SplitState<MAX_INFLIGHT> {
+    Mutex::new(RefCell::new(SplitProtocolState::new(version)))
+}
+
 /// Shared protocol state synchronized without holding locks across `.await`.
 pub struct SplitProtocolState<const MAX_INFLIGHT: usize = 8> {
     pub version: MqttVersion,
@@ -278,7 +289,9 @@ impl<'s, R: Read, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
                                 .borrow_ref_mut(cs)
                                 .pending_acks
                                 .push(SplitAck::Ack(pid))
-                                .map_err(|_| MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull)
+                                .map_err(|_| {
+                                    MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull
+                                })
                         })?;
                     }
                     (QoS::ExactlyOnce, Some(pid)) => {
@@ -312,7 +325,9 @@ impl<'s, R: Read, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
                     if st.outbound.mark_pubrel_sent(rec.packet_id) {
                         st.pending_acks
                             .push(SplitAck::Rel(rec.packet_id))
-                            .map_err(|_| MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull)?;
+                            .map_err(|_| {
+                                MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull
+                            })?;
                     }
                     Ok::<(), MqttError<EmbeddedIoError<R::Error>>>(())
                 })?;
@@ -324,7 +339,9 @@ impl<'s, R: Read, const BUF_SIZE: usize, const MAX_INFLIGHT: usize>
                     if st.inbound_qos2.handle_pubrel(rel.packet_id) {
                         st.pending_acks
                             .push(SplitAck::Comp(rel.packet_id))
-                            .map_err(|_| MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull)?;
+                            .map_err(|_| {
+                                MqttError::<EmbeddedIoError<R::Error>>::InflightQueueFull
+                            })?;
                     }
                     Ok::<(), MqttError<EmbeddedIoError<R::Error>>>(())
                 })?;

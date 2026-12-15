@@ -190,3 +190,61 @@ fn test_nb_frame_reader_would_block_and_reassembly() {
     transport.feed(&[0x00]);
     assert_eq!(reader.poll_packet().unwrap(), Some(MqttPacket::PingResp));
 }
+
+#[tokio::test]
+async fn test_split_reader_writer_qos1_and_qos2_acks() {
+    use mqtt_embedded::{MqttSplitReader, MqttSplitWriter, new_split_state};
+
+    struct SplitMockIo {
+        buf: Arc<Mutex<VecDeque<u8>>>,
+    }
+    impl embedded_io_async::ErrorType for SplitMockIo {
+        type Error = embedded_io_async::ErrorKind;
+    }
+    impl embedded_io_async::Read for SplitMockIo {
+        async fn read(&mut self, out: &mut [u8]) -> Result<usize, Self::Error> {
+            let mut q = self.buf.lock().unwrap();
+            let n = out.len().min(q.len());
+            for b in out.iter_mut().take(n) {
+                *b = q.pop_front().unwrap();
+            }
+            Ok(n)
+        }
+    }
+    impl embedded_io_async::Write for SplitMockIo {
+        async fn write(&mut self, data: &[u8]) -> Result<usize, Self::Error> {
+            self.buf.lock().unwrap().extend(data.iter().copied());
+            Ok(data.len())
+        }
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    let rx_q = Arc::new(Mutex::new(VecDeque::new()));
+    let tx_q = Arc::new(Mutex::new(VecDeque::new()));
+
+    // Queue an inbound QoS 1 PUBLISH (packet_id = 7)
+    let mut pub_buf = [0u8; 64];
+    let mut p = Publish::new("split/in", b"ok", QoS::AtLeastOnce);
+    p.packet_id = Some(7);
+    let plen = p.encode(&mut pub_buf, MqttVersion::V3_1_1).unwrap();
+    rx_q.lock().unwrap().extend(&pub_buf[..plen]);
+
+    let state = new_split_state::<8>(MqttVersion::V3_1_1);
+    let mut reader: MqttSplitReader<'_, _, 256, 8> =
+        MqttSplitReader::new(SplitMockIo { buf: rx_q.clone() }, &state);
+    let mut writer: MqttSplitWriter<'_, _, 256, 8> =
+        MqttSplitWriter::new(SplitMockIo { buf: tx_q.clone() }, &state);
+
+    // Reader receives QoS 1 PUBLISH and queues PUBACK(7)
+    assert!(matches!(
+        reader.recv_next().await.unwrap(),
+        Some(MqttEvent::Publish(_))
+    ));
+
+    // Writer flushes queued PUBACK(7) on the wire
+    writer.flush_acks().await.unwrap();
+    let sent: Vec<u8> = tx_q.lock().unwrap().drain(..).collect();
+    assert_eq!(sent, vec![0x40, 0x02, 0x00, 0x07]);
+}

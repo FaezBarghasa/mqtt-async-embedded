@@ -35,5 +35,5 @@ transport-smoltcp = [
     "embassy-net/medium-ethernet",
 ]
 transport-quic = ["dep:quinn", "dep:bytes", "std"]
-std = ["embassy-time/std", "mqtt-core/std"]
+std = ["embassy-time/std", "mqtt-core/std", "critical-section/std"]
 
