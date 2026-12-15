@@ -20,8 +20,8 @@ use crate::transport::{BoxedTransport, connect_transport};
 use crate::types::{ClientError, ClientRequest, ConnectionStatus, PublishMessage};
 use mqtt_embedded::ProtocolError;
 use mqtt_packet::{
-    Connect, Disconnect, EncodePacket, MqttPacket, PingReq, PubAck, PubComp, PubRec, PubRel,
-    Publish, QoS, RawPacketFrameIter, Subscribe, Unsubscribe, Will, decode,
+    Connect, Disconnect, EncodePacket, MqttPacket, PingReq, PubAck, PubComp, PubRel, Publish, QoS,
+    RawPacketFrameIter, Subscribe, Unsubscribe, Will, decode,
 };
 
 enum IncomingAction {
@@ -324,7 +324,7 @@ impl EventLoop {
                     // 1. Read incoming bytes from the socket
                     read_res = transport.read(&mut self.rx_buf[rx_cursor..]) => {
                         if rx_cursor >= self.rx_buf.len() {
-                            return Err(ClientError::Protocol(ProtocolError::BufferTooSmall));
+                            return Err(ClientError::Protocol(ProtocolError::MalformedPacket));
                         }
                         let n = read_res?;
                         if n == 0 {

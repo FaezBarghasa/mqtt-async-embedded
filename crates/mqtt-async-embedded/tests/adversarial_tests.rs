@@ -93,20 +93,18 @@ async fn test_1_byte_fragmented_connect_and_poll() {
 
     client.connect().await.expect("1-byte fragmented CONNACK must succeed");
 
-    let mut received = None;
     for _ in 0..32 {
-        if let Some(ev) = client.poll().await.unwrap() {
-            received = Some(ev);
-            break;
+        match client.poll().await.unwrap() {
+            Some(MqttEvent::Publish(msg)) => {
+                assert_eq!(msg.topic, "a/b");
+                assert_eq!(msg.payload, b"hello");
+                return;
+            }
+            Some(other) => panic!("Expected Publish, got {:?}", other),
+            None => {}
         }
     }
-    match received {
-        Some(MqttEvent::Publish(msg)) => {
-            assert_eq!(msg.topic, "a/b");
-            assert_eq!(msg.payload, b"hello");
-        }
-        other => panic!("Expected Publish, got {:?}", other),
-    }
+    panic!("Did not receive fragmented Publish");
 }
 
 #[tokio::test]
@@ -116,7 +114,8 @@ async fn test_coalesced_burst_respects_max_events_without_dropping() {
 
     let mut tmp = [0u8; 64];
     for i in 0..5u8 {
-        let mut p = Publish::new("burst/t", &[i], QoS::AtLeastOnce);
+        let payload = [i];
+        let mut p = Publish::new("burst/t", &payload, QoS::AtLeastOnce);
         p.packet_id = Some(i as u16 + 1);
         let len = p.encode(&mut tmp, MqttVersion::V3_1_1).unwrap();
         transport.feed(&tmp[..len]);
@@ -128,8 +127,10 @@ async fn test_coalesced_burst_respects_max_events_without_dropping() {
     let _ = transport.drain_tx();
 
     // MAX_EVENTS = 4, but 5 packets are in the buffer
-    let batch1 = client.poll_batch::<4>().await.unwrap();
-    assert_eq!(batch1.len(), 4);
+    {
+        let batch1 = client.poll_batch::<4>().await.unwrap();
+        assert_eq!(batch1.len(), 4);
+    }
 
     // 5th packet must NOT be lost and must arrive on next poll_batch
     let batch2 = client.poll_batch::<4>().await.unwrap();
