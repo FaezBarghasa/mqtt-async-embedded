@@ -41,12 +41,18 @@ impl SmartTransport {
         options: &ClientOptions,
         original_error: ClientError,
     ) -> Result<BoxedTransport, ClientError> {
-        #[cfg(any(feature = "quic", feature = "transport-quic"))]
-        if let TransportTarget::Quic { ref host, port, .. } = options.target {
-            info!("Attempting automatic fallback from QUIC to standard TCP...");
-            let fallback_target = TransportTarget::Tcp {
+        #[cfg(all(any(feature = "quic", feature = "transport-quic"), any(feature = "tls", feature = "tokio-tls")))]
+        if let TransportTarget::Quic {
+            ref host,
+            port,
+            ref server_name,
+        } = options.target
+        {
+            info!("Attempting automatic fallback from QUIC to TLS/TCP...");
+            let fallback_target = TransportTarget::Tls {
                 host: host.clone(),
                 port,
+                server_name: server_name.clone(),
             };
             return connect_transport(&fallback_target).await;
         }

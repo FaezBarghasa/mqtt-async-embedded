@@ -170,26 +170,21 @@ impl Broker {
                 let topic = entry.key();
                 let retained_msg = entry.value();
 
-                // Check if this retained topic matches the new filter
-                let temp_trie = TopicTrie::new();
-                if temp_trie.subscribe("temp", filter, qos).is_ok() {
-                    let matches = temp_trie.match_topic(topic);
-                    if !matches.is_empty() {
-                        let effective_qos = if retained_msg.qos < qos {
-                            retained_msg.qos
-                        } else {
-                            qos
-                        };
-                        let outbound = OutboundMessage {
-                            topic: topic.clone(),
-                            payload: retained_msg.payload.clone(),
-                            qos: effective_qos,
-                            retain: true,
-                            dup: false,
-                            packet_id: None,
-                        };
-                        session.deliver(outbound);
-                    }
+                if TopicTrie::topic_matches_filter(filter, topic) {
+                    let effective_qos = if retained_msg.qos < qos {
+                        retained_msg.qos
+                    } else {
+                        qos
+                    };
+                    let outbound = OutboundMessage {
+                        topic: topic.clone(),
+                        payload: retained_msg.payload.clone(),
+                        qos: effective_qos,
+                        retain: true,
+                        dup: false,
+                        packet_id: None,
+                    };
+                    session.deliver(outbound);
                 }
             }
         }

@@ -11,7 +11,8 @@ use mqtt_core::server_state::{ServerAction, ServerConnState, ServerEvent, server
 use mqtt_packet::EncodePacket;
 use mqtt_packet::codec::{RawPacketFrameIter, decode};
 use mqtt_packet::packet_types::{
-    ConnAck, MqttPacket, MqttVersion, PingResp, PubAck, PubComp, PubRec, Publish, SubAck, UnsubAck,
+    ConnAck, MqttPacket, MqttVersion, PingResp, PubAck, PubComp, PubRec, PubRel, Publish, SubAck,
+    UnsubAck,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -180,11 +181,7 @@ where
 
             *ctx.client_id = Some(cid.clone());
             *ctx.clean_session = connect.clean_session;
-            *ctx.version = if connect.properties.is_empty() {
-                MqttVersion::V3_1_1
-            } else {
-                MqttVersion::V5
-            };
+            *ctx.version = connect.version;
 
             let keep_alive_secs = if connect.keep_alive > 0 {
                 connect.keep_alive
@@ -384,6 +381,33 @@ where
                         .map_err(|_| true)?;
                     let _ = stream.flush().await;
                 }
+            }
+        }
+
+        MqttPacket::PubAck(puback) => {
+            if let Some(ref cid) = *ctx.client_id
+                && let Some(sess_arc) = ctx.broker.sessions().get(cid)
+            {
+                sess_arc.lock().inflight_outbound.remove(&puback.packet_id);
+            }
+        }
+
+        MqttPacket::PubRec(pubrec) => {
+            let pubrel = PubRel::new(pubrec.packet_id);
+            if let Ok(len) = pubrel.encode(ctx.encode_buf, *ctx.version) {
+                stream
+                    .write_all(&ctx.encode_buf[..len])
+                    .await
+                    .map_err(|_| true)?;
+                let _ = stream.flush().await;
+            }
+        }
+
+        MqttPacket::PubComp(pubcomp) => {
+            if let Some(ref cid) = *ctx.client_id
+                && let Some(sess_arc) = ctx.broker.sessions().get(cid)
+            {
+                sess_arc.lock().inflight_outbound.remove(&pubcomp.packet_id);
             }
         }
 

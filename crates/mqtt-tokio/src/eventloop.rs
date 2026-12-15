@@ -20,13 +20,16 @@ use crate::transport::{BoxedTransport, connect_transport};
 use crate::types::{ClientError, ClientRequest, ConnectionStatus, PublishMessage};
 use mqtt_embedded::ProtocolError;
 use mqtt_packet::{
-    Connect, Disconnect, EncodePacket, MqttPacket, PingReq, PubAck, Publish, QoS,
-    RawPacketFrameIter, Subscribe, Unsubscribe, Will, decode,
+    Connect, Disconnect, EncodePacket, MqttPacket, PingReq, PubAck, PubComp, PubRec, PubRel,
+    Publish, QoS, RawPacketFrameIter, Subscribe, Unsubscribe, Will, decode,
 };
 
 enum IncomingAction {
     Publish(PublishMessage),
     PubAck(u16),
+    PubRec(u16),
+    PubRel(u16),
+    PubComp(u16),
     SubAck(u16),
     UnsubAck(u16),
     PingResp,
@@ -320,6 +323,9 @@ impl EventLoop {
                 tokio::select! {
                     // 1. Read incoming bytes from the socket
                     read_res = transport.read(&mut self.rx_buf[rx_cursor..]) => {
+                        if rx_cursor >= self.rx_buf.len() {
+                            return Err(ClientError::Protocol(ProtocolError::BufferTooSmall));
+                        }
                         let n = read_res?;
                         if n == 0 {
                             return Err(ClientError::Io(std::io::Error::new(
@@ -334,7 +340,10 @@ impl EventLoop {
                         let mut consumed = 0;
                         {
                             let iter = RawPacketFrameIter::new(&self.rx_buf[..rx_cursor]);
-                            for frame in iter.flatten() {
+                            for frame_res in iter {
+                                let frame = frame_res.map_err(|_| {
+                                    ClientError::Protocol(ProtocolError::MalformedPacket)
+                                })?;
                                 consumed += frame.len();
                                 if let Some(packet) = decode(frame, self.options.version)
                                     .map_err(|_| ClientError::Protocol(ProtocolError::InvalidResponse))?
@@ -354,6 +363,15 @@ impl EventLoop {
                                         }
                                         MqttPacket::PubAck(ack) => {
                                             actions.push(IncomingAction::PubAck(ack.packet_id));
+                                        }
+                                        MqttPacket::PubRec(rec) => {
+                                            actions.push(IncomingAction::PubRec(rec.packet_id));
+                                        }
+                                        MqttPacket::PubRel(rel) => {
+                                            actions.push(IncomingAction::PubRel(rel.packet_id));
+                                        }
+                                        MqttPacket::PubComp(comp) => {
+                                            actions.push(IncomingAction::PubComp(comp.packet_id));
                                         }
                                         MqttPacket::SubAck(suback) => {
                                             actions.push(IncomingAction::SubAck(suback.packet_id));
@@ -394,6 +412,32 @@ impl EventLoop {
                                     self.router.dispatch(&owned_msg);
                                 }
                                 IncomingAction::PubAck(packet_id) => {
+                                    if let Some((_, Some(sender))) = self.inflight_publishes.remove(&packet_id) {
+                                        let _ = sender.send(Ok(()));
+                                    } else {
+                                        self.inflight_publishes.remove(&packet_id);
+                                    }
+                                    self.metrics.set_inflight_publishes(self.inflight_publishes.len());
+                                }
+                                IncomingAction::PubRec(packet_id) => {
+                                    let rel = PubRel::new(packet_id);
+                                    if let Ok(len) = rel.encode(&mut self.tx_buf, self.options.version) {
+                                        transport.write_all(&self.tx_buf[..len]).await?;
+                                        transport.flush().await?;
+                                        self.metrics.inc_packets_sent();
+                                        self.last_tx = Instant::now();
+                                    }
+                                }
+                                IncomingAction::PubRel(packet_id) => {
+                                    let comp = PubComp::new(packet_id);
+                                    if let Ok(len) = comp.encode(&mut self.tx_buf, self.options.version) {
+                                        transport.write_all(&self.tx_buf[..len]).await?;
+                                        transport.flush().await?;
+                                        self.metrics.inc_packets_sent();
+                                        self.last_tx = Instant::now();
+                                    }
+                                }
+                                IncomingAction::PubComp(packet_id) => {
                                     if let Some((_, Some(sender))) = self.inflight_publishes.remove(&packet_id) {
                                         let _ = sender.send(Ok(()));
                                     } else {

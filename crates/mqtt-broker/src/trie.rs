@@ -75,6 +75,25 @@ impl TopicTrie {
     }
 
     /// Validates an MQTT topic name used in `PUBLISH`.
+    /// Zero-allocation MQTT topic filter matcher (MQTT 5.0 §4.7).
+    pub fn topic_matches_filter(filter: &str, topic: &str) -> bool {
+        if topic.starts_with('$') && !filter.starts_with('$') {
+            return false;
+        }
+        let mut f_parts = filter.split('/');
+        let mut t_parts = topic.split('/');
+
+        loop {
+            match (f_parts.next(), t_parts.next()) {
+                (Some("#"), _) => return true,
+                (Some("+"), Some(_)) => continue,
+                (Some(f), Some(t)) if f == t => continue,
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+
     pub fn validate_topic_name(topic: &str) -> Result<(), TrieError> {
         if topic.is_empty() {
             return Err(TrieError::EmptyTopic);

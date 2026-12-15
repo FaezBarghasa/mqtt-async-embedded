@@ -158,8 +158,11 @@ pub async fn connect_transport(target: &TransportTarget) -> Result<BoxedTranspor
             )
             .map_err(|e| ClientError::Quic(format!("Failed to create QUIC endpoint: {e}")))?;
 
+            let root_store = rustls::RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            };
             let crypto = rustls::ClientConfig::builder()
-                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_root_certificates(root_store)
                 .with_no_client_auth();
 
             let client_config = quinn::ClientConfig::new(Arc::new(

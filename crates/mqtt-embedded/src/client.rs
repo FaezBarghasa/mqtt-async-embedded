@@ -646,19 +646,57 @@ where
             return Err(MqttError::NotConnected);
         }
 
-        let n = self.transport.recv(&mut self.rx_buffer).await?;
-        if n == 0 {
-            return Ok(Vec::new());
+        if self.pending_consume > 0 {
+            self.rx_frame.consume(self.pending_consume);
+            self.pending_consume = 0;
         }
 
-        self.rx_len = n;
-        self.last_rx_time = Instant::now();
+        let now = Instant::now();
+        if now.duration_since(self.last_tx_time) >= self.options.keep_alive / 2 {
+            let ping = PingReq;
+            let len = ping
+                .encode(&mut self.tx_buffer, self.options.version)
+                .map_err(MqttError::from)?;
+            self.transport.send(&self.tx_buffer[..len]).await?;
+            self.last_tx_time = now;
+        }
+
+        if self.rx_frame.next_frame_len()?.is_none() {
+            if self.rx_frame.is_full() {
+                return Err(MqttError::BufferTooSmall);
+            }
+            let n = self.transport.recv(self.rx_frame.spare_mut()).await?;
+            if n == 0 {
+                return Ok(Vec::new());
+            }
+            self.rx_frame.commit(n);
+            self.last_rx_time = Instant::now();
+        }
 
         let mut events = Vec::new();
-        let frame_iter = RawPacketFrameIter::new(&self.rx_buffer[..self.rx_len]);
+        let mut offset = 0;
+        let buf = self.rx_frame.as_slice();
 
-        for frame_res in frame_iter {
-            let frame = frame_res.map_err(MqttError::from)?;
+        while !events.is_full() && offset < buf.len() {
+            let slice = &buf[offset..];
+            let frame_len = match mqtt_packet::FixedHeader::decode(slice) {
+                Ok((hdr, hdr_len)) => {
+                    let total = hdr_len
+                        .checked_add(hdr.remaining_length)
+                        .ok_or(MqttError::Protocol(ProtocolError::MalformedPacket))?;
+                    if slice.len() < total {
+                        break;
+                    }
+                    total
+                }
+                Err(mqtt_packet::PacketError::IncompletePacket) => break,
+                Err(e) => return Err(MqttError::from(e)),
+            };
+
+            let frame = &slice[..frame_len];
+            offset += frame_len;
+            self.pending_consume = offset;
+
             if let Some(packet) = decode(frame, self.options.version)? {
                 match packet {
                     MqttPacket::Publish(p) => {
@@ -671,12 +709,14 @@ where
                                 self.transport.send(&self.tx_buffer[..len]).await?;
                             }
                             (QoS::ExactlyOnce, Some(pid)) => {
+                                self.inbound_qos2
+                                    .track(pid)
+                                    .map_err(|_| MqttError::InflightQueueFull)?;
                                 let pubrec = PubRec::new(pid);
                                 let len = pubrec
                                     .encode(&mut self.tx_buffer, self.options.version)
                                     .map_err(MqttError::from)?;
                                 self.transport.send(&self.tx_buffer[..len]).await?;
-                                let _ = self.inflight.track_inbound_qos2::<T::Error>(pid);
                             }
                             _ => {}
                         }
@@ -687,21 +727,23 @@ where
                         let _ = events.push(MqttEvent::PubAck(ack));
                     }
                     MqttPacket::PubRec(rec) => {
-                        self.inflight.handle_pubrec(rec.packet_id);
-                        let pubrel = PubRel::new(rec.packet_id);
-                        let len = pubrel
-                            .encode(&mut self.tx_buffer, self.options.version)
-                            .map_err(MqttError::from)?;
-                        self.transport.send(&self.tx_buffer[..len]).await?;
+                        if self.inflight.handle_pubrec(rec.packet_id) {
+                            let pubrel = PubRel::new(rec.packet_id);
+                            let len = pubrel
+                                .encode(&mut self.tx_buffer, self.options.version)
+                                .map_err(MqttError::from)?;
+                            self.transport.send(&self.tx_buffer[..len]).await?;
+                        }
                         let _ = events.push(MqttEvent::PubRec(rec));
                     }
                     MqttPacket::PubRel(rel) => {
-                        self.inflight.handle_pubrel(rel.packet_id);
-                        let pubcomp = PubComp::new(rel.packet_id);
-                        let len = pubcomp
-                            .encode(&mut self.tx_buffer, self.options.version)
-                            .map_err(MqttError::from)?;
-                        self.transport.send(&self.tx_buffer[..len]).await?;
+                        if self.inbound_qos2.handle_pubrel(rel.packet_id) {
+                            let pubcomp = PubComp::new(rel.packet_id);
+                            let len = pubcomp
+                                .encode(&mut self.tx_buffer, self.options.version)
+                                .map_err(MqttError::from)?;
+                            self.transport.send(&self.tx_buffer[..len]).await?;
+                        }
                         let _ = events.push(MqttEvent::PubRel(rel));
                     }
                     MqttPacket::PubComp(comp) => {

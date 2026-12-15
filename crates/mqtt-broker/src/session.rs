@@ -136,6 +136,10 @@ impl Default for SessionRegistry {
 }
 
 impl SessionRegistry {
+    pub fn get(&self, client_id: &str) -> Option<Arc<Mutex<SessionState>>> {
+        self.sessions.get(client_id).map(|r| Arc::clone(&*r))
+    }
+
     pub fn new(max_offline_queue: usize) -> Self {
         Self {
             sessions: DashMap::new(),
