@@ -1086,6 +1086,7 @@ version = "1.6.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "mqtt-core",
  "mqtt-embedded",
  "mqtt-packet",
  "quinn",

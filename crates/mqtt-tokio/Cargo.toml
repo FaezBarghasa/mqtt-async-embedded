@@ -13,6 +13,7 @@ categories = ["asynchronous", "network-programming"]
 
 [dependencies]
 mqtt-packet = { path = "../mqtt-packet", version = "1.6.0" }
+mqtt-core = { path = "../mqtt-core", version = "1.6.0" }
 mqtt-embedded = { path = "../mqtt-embedded", version = "1.6.0", features = ["std"] }
 tokio = { version = "1.47", features = ["full"] }
 bytes = "1.10"

@@ -244,20 +244,23 @@ impl EventLoop {
             self.rx_frame.commit(read_len);
         };
 
-        let packet = decode(&self.rx_frame.as_slice()[..frame_len], self.options.version)
-            .map_err(|_| ClientError::Protocol(ProtocolError::InvalidResponse))?
-            .ok_or(ClientError::Protocol(ProtocolError::InvalidResponse))?;
-        self.rx_frame.consume(frame_len);
+        let res = {
+            let packet = decode(&self.rx_frame.as_slice()[..frame_len], self.options.version)
+                .map_err(|_| ClientError::Protocol(ProtocolError::InvalidResponse))?
+                .ok_or(ClientError::Protocol(ProtocolError::InvalidResponse))?;
 
-        if let MqttPacket::ConnAck(connack) = packet {
-            if connack.reason_code == 0 {
-                Ok(())
+            if let MqttPacket::ConnAck(connack) = packet {
+                if connack.reason_code == 0 {
+                    Ok(())
+                } else {
+                    Err(ClientError::ConnectionRefused(connack.reason_code))
+                }
             } else {
-                Err(ClientError::ConnectionRefused(connack.reason_code))
+                Err(ClientError::Protocol(ProtocolError::InvalidResponse))
             }
-        } else {
-            Err(ClientError::Protocol(ProtocolError::InvalidResponse))
-        }
+        };
+        self.rx_frame.consume(frame_len);
+        res
     }
 
     /// Performs automatic session data recovery:
